@@ -1,0 +1,68 @@
+export class UsageError extends Error {
+  override readonly name = "UsageError";
+}
+
+export type CliAction =
+  | { kind: "scan"; projectPath?: string }
+  | { kind: "help" }
+  | { kind: "version" };
+
+export const HELP_TEXT = `lintcord — static analysis for Discord.js projects
+
+Usage:
+  lintcord [--project <path>]
+  lintcord --help
+  lintcord --version
+
+Options:
+  --project <path>  Path to a tsconfig.json file, or a directory containing
+                    one. Defaults to the nearest tsconfig.json at or above
+                    the current directory.
+  -h, --help        Show this help.
+  -v, --version     Show the lintcord version.
+
+The scan is local and read-only. It never asks for a Discord bot token,
+never logs in to Discord, and never executes or modifies your project.
+
+Exit codes:
+  0  Scan completed; no error-severity findings.
+  1  Scan completed; at least one error-severity finding.
+  2  Usage, project configuration, or analysis setup error.
+`;
+
+export function parseArgs(argv: readonly string[]): CliAction {
+  let projectPath: string | undefined;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index] as string;
+
+    if (arg === "--help" || arg === "-h") {
+      return { kind: "help" };
+    }
+    if (arg === "--version" || arg === "-v") {
+      return { kind: "version" };
+    }
+    if (arg === "--project") {
+      const value = argv[index + 1];
+      if (value === undefined || value.startsWith("-")) {
+        throw new UsageError("--project requires a path argument.");
+      }
+      projectPath = value;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--project=")) {
+      const value = arg.slice("--project=".length);
+      if (value.length === 0) {
+        throw new UsageError("--project requires a path argument.");
+      }
+      projectPath = value;
+      continue;
+    }
+    throw new UsageError(`Unknown argument: ${arg}`);
+  }
+
+  return projectPath !== undefined
+    ? { kind: "scan", projectPath }
+    : { kind: "scan" };
+}
