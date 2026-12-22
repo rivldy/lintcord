@@ -122,3 +122,24 @@ test("message payload options and history fetching", () => {
   );
   assert.equal(embedFindings.length, 2);
 });
+
+
+test("payload builders are followed for channel sends", () => {
+  const diagnostics = scanFixture("payload-builders");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM023", "PERM028", "PERM029", "PERM031", // imported builder function
+    "PERM023", "PERM028", // spread of an arrow-function builder
+    "PERM023", "PERM028", "PERM029", // builder result stored in a variable
+    "PERM023", "PERM029", // later embeds: [] overrides the builder
+    "PERM023", // later empty builder overrides explicit embeds
+    "PERM023", "PERM029", // object method builder
+    "PERM023", "PERM028", // static class method builder
+    "PERM023", "PERM028", "PERM029", // conditional builder returns
+    "PERM023", "PERM029", // payload passed through a builder parameter
+    "PERM023", "PERM028", "PERM029", // discord.js MessagePayload builder
+    "PERM023", // dynamic payload stays unknown
+    "PERM023", // unknown builder result stays unknown
+    // interaction.editReply with the same builder is not reported:
+    // interaction responses go through the interaction webhook.
+  ]);
+});

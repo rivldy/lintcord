@@ -118,6 +118,63 @@ const MANAGER_ELEMENT_CLASSES: Readonly<Record<string, string>> = {
   AutoModerationRuleManager: "AutoModerationRule",
 };
 
+type PayloadFieldState = "present" | "absent" | "unknown";
+type PayloadFields = Record<"embeds" | "files", PayloadFieldState>;
+type PayloadCallable =
+  | ts.FunctionDeclaration
+  | ts.MethodDeclaration
+  | ts.ArrowFunction
+  | ts.FunctionExpression;
+interface PayloadSubstitution {
+  expression: ts.Expression;
+  context: PayloadContext;
+}
+type PayloadContext = ReadonlyMap<string, PayloadSubstitution>;
+
+function absentPayloadFields(): PayloadFields {
+  return { embeds: "absent", files: "absent" };
+}
+
+function unknownPayloadFields(): PayloadFields {
+  return { embeds: "unknown", files: "unknown" };
+}
+
+function unionPayloadFieldStates(
+  left: PayloadFieldState,
+  right: PayloadFieldState,
+): PayloadFieldState {
+  if (left === "present" || right === "present") {
+    return "present";
+  }
+  if (left === "absent" && right === "absent") {
+    return "absent";
+  }
+  return "unknown";
+}
+
+function unionPayloadFields(
+  left: PayloadFields,
+  right: PayloadFields,
+): PayloadFields {
+  return {
+    embeds: unionPayloadFieldStates(left.embeds, right.embeds),
+    files: unionPayloadFieldStates(left.files, right.files),
+  };
+}
+
+function isNestedFunctionBoundary(node: ts.Node): boolean {
+  return (
+    ts.isFunctionDeclaration(node) ||
+    ts.isFunctionExpression(node) ||
+    ts.isArrowFunction(node) ||
+    ts.isMethodDeclaration(node) ||
+    ts.isGetAccessorDeclaration(node) ||
+    ts.isSetAccessorDeclaration(node) ||
+    ts.isClassDeclaration(node) ||
+    ts.isClassExpression(node)
+  );
+}
+
 export function runPermissionRules(project: LoadedProject): Diagnostic[] {
   const analyzer = new PermissionAnalyzer(project);
   return analyzer.run();
@@ -337,39 +394,19 @@ class PermissionAnalyzer {
   /**
    * Argument-sensitive permissions: a message payload with `embeds`
    * needs EmbedLinks and with `files` needs AttachFiles in guild
-   * channels. Only statically visible, non-empty options are reported;
-   * dynamic payloads stay unknown. Interaction responses are excluded
-   * by the caller (they go through the interaction webhook).
+   * channels. Payloads built by statically resolvable local/imported
+   * builder functions, object/class methods, spreads, variables, and
+   * discord.js `MessagePayload` are followed. Dynamic payloads stay
+   * unknown. Interaction responses are excluded by the caller (they go
+   * through the interaction webhook).
    */
   #checkMessageOptions(
     call: ts.CallExpression,
     receiverClass: string,
     method: string,
   ): void {
-    const options = this.#resolveObjectLiteral(call.arguments[0]);
-    if (options === undefined) {
-      return;
-    }
-    const present = new Set<string>();
-    for (const property of options.properties) {
-      if (
-        ts.isPropertyAssignment(property) &&
-        (property.name.getText() === "embeds" ||
-          property.name.getText() === "files")
-      ) {
-        const value = this.#unwrap(property.initializer);
-        if (ts.isArrayLiteralExpression(value) && value.elements.length === 0) {
-          continue;
-        }
-        present.add(property.name.getText());
-      } else if (
-        ts.isShorthandPropertyAssignment(property) &&
-        (property.name.text === "embeds" || property.name.text === "files")
-      ) {
-        present.add(property.name.text);
-      }
-    }
-    if (present.has("embeds")) {
+    const present = this.#payloadFields(call.arguments[0], new Map(), new Set());
+    if (present.embeds === "present") {
       this.#diagnostics.push(
         this.#diagnostic(call, receiverClass, method, {
           ruleId: "PERM028",
@@ -382,7 +419,7 @@ class PermissionAnalyzer {
         }),
       );
     }
-    if (present.has("files")) {
+    if (present.files === "present") {
       this.#diagnostics.push(
         this.#diagnostic(call, receiverClass, method, {
           ruleId: "PERM029",
@@ -397,28 +434,554 @@ class PermissionAnalyzer {
     }
   }
 
-  #resolveObjectLiteral(
+  #payloadFields(
     expression: ts.Expression | undefined,
-  ): ts.ObjectLiteralExpression | undefined {
+    context: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFields {
     if (expression === undefined) {
-      return undefined;
+      return absentPayloadFields();
     }
     const unwrapped = this.#unwrap(expression);
+
+    if (
+      ts.isStringLiteral(unwrapped) ||
+      ts.isNoSubstitutionTemplateLiteral(unwrapped) ||
+      ts.isTemplateExpression(unwrapped)
+    ) {
+      return absentPayloadFields();
+    }
+
     if (ts.isObjectLiteralExpression(unwrapped)) {
+      const fields = absentPayloadFields();
+      for (const property of unwrapped.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          const spread = this.#payloadFields(
+            property.expression,
+            context,
+            visited,
+          );
+          fields.embeds = spread.embeds;
+          fields.files = spread.files;
+          continue;
+        }
+        const name = this.#propertyName(property.name);
+        if (name === "embeds" || name === "files") {
+          if (ts.isPropertyAssignment(property)) {
+            fields[name] = this.#payloadFieldValueState(
+              property.initializer,
+              context,
+              visited,
+            );
+          } else if (ts.isShorthandPropertyAssignment(property)) {
+            fields[name] = this.#payloadFieldValueState(
+              property.name,
+              context,
+              visited,
+            );
+          } else {
+            fields[name] = "present";
+          }
+        } else if (name === undefined) {
+          // A computed property could set either payload field.
+          fields.embeds = "unknown";
+          fields.files = "unknown";
+        }
+      }
+      return fields;
+    }
+
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (declaration === undefined) {
+        return unknownPayloadFields();
+      }
+      const substituted = context.get(this.#nodeKey(declaration));
+      if (substituted !== undefined) {
+        return this.#payloadFields(
+          substituted.expression,
+          substituted.context,
+          visited,
+        );
+      }
+      return this.#payloadFieldsFromDeclaration(declaration, context, visited);
+    }
+
+    if (ts.isPropertyAccessExpression(unwrapped)) {
+      const declaration = this.#resolvePropertyDeclaration(unwrapped);
+      if (declaration !== undefined) {
+        return this.#payloadFieldsFromDeclaration(
+          declaration,
+          context,
+          visited,
+        );
+      }
+      return unknownPayloadFields();
+    }
+
+    if (ts.isCallExpression(unwrapped)) {
+      if (this.#isMessagePayloadCreate(unwrapped)) {
+        const fields = this.#payloadFields(
+          unwrapped.arguments[1],
+          context,
+          visited,
+        );
+        if (unwrapped.arguments[2] !== undefined) {
+          const extra = this.#payloadFields(
+            unwrapped.arguments[2],
+            context,
+            visited,
+          );
+          fields.embeds = extra.embeds;
+          fields.files = extra.files;
+        }
+        return fields;
+      }
+      const callable = this.#resolveCallable(unwrapped.expression, visited);
+      if (callable === undefined) {
+        return unknownPayloadFields();
+      }
+      return this.#payloadFieldsFromCallable(
+        callable,
+        unwrapped,
+        context,
+        visited,
+      );
+    }
+
+    if (ts.isNewExpression(unwrapped)) {
+      const callee = this.#unwrap(unwrapped.expression);
+      if (
+        ts.isIdentifier(callee) &&
+        this.#discordImportName(callee) === "MessagePayload"
+      ) {
+        return this.#payloadFields(
+          unwrapped.arguments?.[1],
+          context,
+          visited,
+        );
+      }
+      return unknownPayloadFields();
+    }
+
+    if (ts.isConditionalExpression(unwrapped)) {
+      return unionPayloadFields(
+        this.#payloadFields(unwrapped.whenTrue, context, visited),
+        this.#payloadFields(unwrapped.whenFalse, context, visited),
+      );
+    }
+
+    if (
+      ts.isBinaryExpression(unwrapped) &&
+      (unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        unwrapped.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+    ) {
+      return unionPayloadFields(
+        this.#payloadFields(unwrapped.left, context, visited),
+        this.#payloadFields(unwrapped.right, context, visited),
+      );
+    }
+
+    return unknownPayloadFields();
+  }
+
+  #payloadFieldsFromDeclaration(
+    declaration: ts.Declaration,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFields {
+    const key = `payload:${this.#nodeKey(declaration)}`;
+    if (visited.has(key)) {
+      return unknownPayloadFields();
+    }
+    visited.add(key);
+    try {
+      if (
+        ts.isVariableDeclaration(declaration) ||
+        ts.isPropertyDeclaration(declaration) ||
+        ts.isPropertyAssignment(declaration)
+      ) {
+        return declaration.initializer === undefined
+          ? unknownPayloadFields()
+          : this.#payloadFields(declaration.initializer, context, visited);
+      }
+      if (ts.isGetAccessorDeclaration(declaration)) {
+        return this.#payloadFieldsFromFunctionBody(
+          declaration,
+          new Map(),
+          visited,
+        );
+      }
+      if (ts.isBindingElement(declaration)) {
+        const variable = declaration.parent.parent;
+        if (
+          ts.isVariableDeclaration(variable) &&
+          variable.initializer !== undefined
+        ) {
+          const owner = this.#unwrap(variable.initializer);
+          const propertyName = this.#propertyName(
+            declaration.propertyName ?? declaration.name,
+          );
+          if (propertyName !== undefined) {
+            if (ts.isObjectLiteralExpression(owner)) {
+              for (const property of owner.properties) {
+                if (this.#propertyName(property.name) === propertyName) {
+                  return this.#payloadFieldsFromDeclaration(
+                    property,
+                    context,
+                    visited,
+                  );
+                }
+              }
+            }
+            if (ts.isIdentifier(owner) || ts.isPropertyAccessExpression(owner)) {
+              const ownerDeclaration = ts.isIdentifier(owner)
+                ? this.#resolveDeclaration(owner)
+                : this.#resolvePropertyDeclaration(owner);
+              if (ownerDeclaration !== undefined) {
+                const nested = this.#findPropertyDeclaration(
+                  ownerDeclaration,
+                  propertyName,
+                  visited,
+                );
+                if (nested !== undefined) {
+                  return this.#payloadFieldsFromDeclaration(
+                    nested,
+                    context,
+                    visited,
+                  );
+                }
+              }
+            }
+          }
+        }
+      }
+      return unknownPayloadFields();
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #payloadFieldsFromCallable(
+    callable: PayloadCallable,
+    call: ts.CallExpression,
+    callerContext: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFields {
+    const key = `callable:${this.#nodeKey(callable)}`;
+    if (visited.has(key)) {
+      return unknownPayloadFields();
+    }
+    const context = new Map<string, PayloadSubstitution>();
+    callable.parameters.forEach((parameter, index) => {
+      const argument = call.arguments[index];
+      if (argument !== undefined && ts.isIdentifier(parameter.name)) {
+        const declaration = this.#resolveDeclaration(parameter.name) ?? parameter;
+        context.set(this.#nodeKey(declaration), {
+          expression: argument,
+          context: callerContext,
+        });
+      }
+    });
+    visited.add(key);
+    try {
+      return this.#payloadFieldsFromFunctionBody(callable, context, visited);
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #payloadFieldsFromFunctionBody(
+    callable: PayloadCallable | ts.GetAccessorDeclaration,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFields {
+    const body = callable.body;
+    if (body === undefined) {
+      return unknownPayloadFields();
+    }
+    if (!ts.isBlock(body)) {
+      return this.#payloadFields(body, context, visited);
+    }
+    const returns: ts.Expression[] = [];
+    const collect = (node: ts.Node): void => {
+      if (node !== body && isNestedFunctionBoundary(node)) {
+        return;
+      }
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        returns.push(node.expression);
+        return;
+      }
+      node.forEachChild(collect);
+    };
+    collect(body);
+    if (returns.length === 0) {
+      return unknownPayloadFields();
+    }
+    return returns
+      .map((expression) => this.#payloadFields(expression, context, visited))
+      .reduce(unionPayloadFields);
+  }
+
+  #payloadFieldValueState(
+    expression: ts.Expression,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFieldState {
+    const unwrapped = this.#unwrap(expression);
+    if (ts.isArrayLiteralExpression(unwrapped)) {
+      return unwrapped.elements.length === 0 ? "absent" : "present";
+    }
+    if (
+      unwrapped.kind === ts.SyntaxKind.NullKeyword ||
+      (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined")
+    ) {
+      return "absent";
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (declaration !== undefined) {
+        const substituted = context.get(this.#nodeKey(declaration));
+        if (substituted !== undefined) {
+          return this.#payloadFieldValueState(
+            substituted.expression,
+            substituted.context,
+            visited,
+          );
+        }
+        if (
+          ts.isVariableDeclaration(declaration) &&
+          declaration.initializer !== undefined
+        ) {
+          const key = `field:${this.#nodeKey(declaration)}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            try {
+              return this.#payloadFieldValueState(
+                declaration.initializer,
+                context,
+                visited,
+              );
+            } finally {
+              visited.delete(key);
+            }
+          }
+        }
+      }
+    }
+    if (ts.isConditionalExpression(unwrapped)) {
+      return unionPayloadFieldStates(
+        this.#payloadFieldValueState(unwrapped.whenTrue, context, visited),
+        this.#payloadFieldValueState(unwrapped.whenFalse, context, visited),
+      );
+    }
+    // A non-empty-looking or dynamic value may populate the field; the
+    // finding is medium confidence for this reason.
+    return "present";
+  }
+
+  #resolveCallable(
+    expression: ts.Expression,
+    visited: Set<string>,
+  ): PayloadCallable | undefined {
+    const unwrapped = this.#unwrap(expression);
+    if (
+      ts.isArrowFunction(unwrapped) ||
+      ts.isFunctionExpression(unwrapped)
+    ) {
       return unwrapped;
     }
     if (ts.isIdentifier(unwrapped)) {
       const declaration = this.#resolveDeclaration(unwrapped);
+      return declaration === undefined
+        ? undefined
+        : this.#callableFromDeclaration(declaration, visited);
+    }
+    if (ts.isPropertyAccessExpression(unwrapped)) {
+      const declaration = this.#resolvePropertyDeclaration(unwrapped);
+      return declaration === undefined
+        ? undefined
+        : this.#callableFromDeclaration(declaration, visited);
+    }
+    return undefined;
+  }
+
+  #callableFromDeclaration(
+    declaration: ts.Declaration,
+    visited: Set<string>,
+  ): PayloadCallable | undefined {
+    if (
+      ts.isFunctionDeclaration(declaration) ||
+      ts.isMethodDeclaration(declaration)
+    ) {
+      return declaration;
+    }
+    const key = `callable-declaration:${this.#nodeKey(declaration)}`;
+    if (visited.has(key)) {
+      return undefined;
+    }
+    visited.add(key);
+    try {
       if (
-        declaration !== undefined &&
-        ts.isVariableDeclaration(declaration) &&
-        declaration.initializer !== undefined
+        ts.isVariableDeclaration(declaration) ||
+        ts.isPropertyDeclaration(declaration) ||
+        ts.isPropertyAssignment(declaration)
       ) {
-        const initializer = this.#unwrap(declaration.initializer);
-        if (ts.isObjectLiteralExpression(initializer)) {
-          return initializer;
+        return declaration.initializer === undefined
+          ? undefined
+          : this.#resolveCallable(declaration.initializer, visited);
+      }
+      if (ts.isBindingElement(declaration)) {
+        const variable = declaration.parent.parent;
+        if (
+          ts.isVariableDeclaration(variable) &&
+          variable.initializer !== undefined
+        ) {
+          const owner = this.#unwrap(variable.initializer);
+          const propertyName = this.#propertyName(
+            declaration.propertyName ?? declaration.name,
+          );
+          if (propertyName !== undefined) {
+            if (ts.isObjectLiteralExpression(owner)) {
+              for (const property of owner.properties) {
+                if (this.#propertyName(property.name) === propertyName) {
+                  return this.#callableFromDeclaration(property, visited);
+                }
+              }
+            }
+            if (ts.isIdentifier(owner) || ts.isPropertyAccessExpression(owner)) {
+              const ownerDeclaration = ts.isIdentifier(owner)
+                ? this.#resolveDeclaration(owner)
+                : this.#resolvePropertyDeclaration(owner);
+              if (ownerDeclaration !== undefined) {
+                const nested = this.#findPropertyDeclaration(
+                  ownerDeclaration,
+                  propertyName,
+                  visited,
+                );
+                if (nested !== undefined) {
+                  return this.#callableFromDeclaration(nested, visited);
+                }
+              }
+            }
+          }
         }
       }
+      return undefined;
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #resolvePropertyDeclaration(
+    expression: ts.PropertyAccessExpression,
+  ): ts.Declaration | undefined {
+    const symbol = this.#checker.getSymbolAtLocation(expression.name);
+    const declaration = symbol?.declarations?.find(
+      (candidate) =>
+        !candidate.getSourceFile().fileName.includes("node_modules"),
+    );
+    if (declaration !== undefined) {
+      return declaration;
+    }
+    const owner = this.#unwrap(expression.expression);
+    if (ts.isObjectLiteralExpression(owner)) {
+      return owner.properties.find(
+        (property) =>
+          this.#propertyName(property.name) === expression.name.text,
+      );
+    }
+    if (ts.isIdentifier(owner) || ts.isPropertyAccessExpression(owner)) {
+      const ownerDeclaration = ts.isIdentifier(owner)
+        ? this.#resolveDeclaration(owner)
+        : this.#resolvePropertyDeclaration(owner);
+      if (ownerDeclaration !== undefined) {
+        return this.#findPropertyDeclaration(
+          ownerDeclaration,
+          expression.name.text,
+          new Set(),
+        );
+      }
+    }
+    return undefined;
+  }
+
+  #findPropertyDeclaration(
+    declaration: ts.Declaration,
+    propertyName: string,
+    visited: Set<string>,
+  ): ts.Declaration | undefined {
+    const key = `property:${this.#nodeKey(declaration)}:${propertyName}`;
+    if (visited.has(key)) {
+      return undefined;
+    }
+    visited.add(key);
+    try {
+      if (
+        ts.isVariableDeclaration(declaration) ||
+        ts.isPropertyDeclaration(declaration) ||
+        ts.isPropertyAssignment(declaration)
+      ) {
+        if (declaration.initializer === undefined) {
+          return undefined;
+        }
+        const initializer = this.#unwrap(declaration.initializer);
+        if (ts.isObjectLiteralExpression(initializer)) {
+          return initializer.properties.find(
+            (property) => this.#propertyName(property.name) === propertyName,
+          );
+        }
+        if (ts.isClassExpression(initializer)) {
+          return initializer.members.find(
+            (member) => this.#propertyName(member.name) === propertyName,
+          );
+        }
+        if (
+          ts.isIdentifier(initializer) ||
+          ts.isPropertyAccessExpression(initializer)
+        ) {
+          const nested = ts.isIdentifier(initializer)
+            ? this.#resolveDeclaration(initializer)
+            : this.#resolvePropertyDeclaration(initializer);
+          return nested === undefined
+            ? undefined
+            : this.#findPropertyDeclaration(nested, propertyName, visited);
+        }
+      }
+      if (ts.isClassDeclaration(declaration)) {
+        return declaration.members.find(
+          (member) => this.#propertyName(member.name) === propertyName,
+        );
+      }
+      return undefined;
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #isMessagePayloadCreate(call: ts.CallExpression): boolean {
+    const callee = this.#unwrap(call.expression);
+    if (!ts.isPropertyAccessExpression(callee) || callee.name.text !== "create") {
+      return false;
+    }
+    const owner = this.#unwrap(callee.expression);
+    return (
+      ts.isIdentifier(owner) &&
+      this.#discordImportName(owner) === "MessagePayload"
+    );
+  }
+
+  #propertyName(name: ts.Node | undefined): string | undefined {
+    if (
+      name !== undefined &&
+      (ts.isIdentifier(name) ||
+        ts.isPrivateIdentifier(name) ||
+        ts.isStringLiteral(name) ||
+        ts.isNumericLiteral(name) ||
+        ts.isNoSubstitutionTemplateLiteral(name))
+    ) {
+      return name.text;
     }
     return undefined;
   }

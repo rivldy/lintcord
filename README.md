@@ -129,10 +129,17 @@ Message payloads are argument-sensitive: sending `embeds` needs
 `EmbedLinks`, attaching `files` needs `AttachFiles`, fetching message
 history needs `ReadMessageHistory`, and guild channel message
 operations also report the implicit `ViewChannel` prerequisite once per
-scan. `message.reply(...)` and sends through `TextBasedChannel` /
-`GuildTextBasedChannel` aliases are recognized too. Interaction
-responses (`interaction.reply` and friends) go through the interaction
-webhook and need none of these.
+scan. Statically resolvable payload builders are followed for channel
+sends — local and imported functions, arrow functions, object and class
+methods, spreads, variables holding a builder result, conditional
+returns, payloads passed through a builder parameter, and discord.js
+`MessagePayload` — with later spreads/properties overriding earlier
+ones, so `{ ...reportPayload(), embeds: [] }` does not report
+`EmbedLinks`. Fully dynamic payloads stay unknown. `message.reply(...)`
+and sends through `TextBasedChannel` / `GuildTextBasedChannel` aliases
+are recognized too. Interaction responses (`interaction.reply` and
+friends) go through the interaction webhook and need none of these,
+even when they spread the same builder payload.
 
 A permission finding is a code-level requirement, not proof about a
 live guild: effective permissions also depend on the bot's roles,

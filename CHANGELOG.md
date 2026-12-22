@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.3 — 2026-12-22
+
+Payload-builder detection for channel sends: `EmbedLinks` (`PERM028`)
+and `AttachFiles` (`PERM029`) are now reported when the payload comes
+from a statically resolvable builder — local/imported functions, arrow
+functions, object and class methods, spreads, variables holding a
+builder result, conditional returns, payloads passed through a builder
+parameter, and discord.js `MessagePayload`. Later spreads and
+properties override earlier ones. Dynamic payloads remain unknown, and
+interaction responses remain excluded.
+
 ## 0.4.2 — 2026-12-22
 
 Permission coverage from a live-bot scan: `EmbedLinks` (`PERM028`) and
