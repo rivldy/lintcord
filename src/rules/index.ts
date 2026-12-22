@@ -1,19 +1,17 @@
 import type { Diagnostic } from "../diagnostics/types.js";
 import type { LoadedProject } from "../project/loadProject.js";
+import { runIntentRules } from "./intents/intentRules.js";
 
 /**
  * Rule registry.
  *
- * Foundation slice (PLANS.md Week 1): project loading, the diagnostic
- * model, and the CLI exist, but no intent or permission rules ship yet,
- * so a successful scan deterministically produces no findings.
- *
- * Intent rules (Week 2) and permission rules (Week 3) register here.
- * Every shipped rule must satisfy AGENTS.md section 5: stable ID,
- * documented Discord.js v14 mapping with an official documentation URL,
- * severity/confidence policy, and positive, negative, alias, and
- * dynamic/unresolved tests. Accuracy beats rule count.
+ * Gateway intent rules (PLANS.md Week 2) live in `intents/`; permission
+ * call-site rules (Week 3) will register alongside them. Every shipped
+ * rule satisfies AGENTS.md section 5: stable ID, documented Discord.js
+ * v14 mapping with an official documentation URL, severity/confidence
+ * policy, and positive, negative, alias, and dynamic/unresolved tests.
+ * Accuracy beats rule count.
  */
-export function runRules(_project: LoadedProject): Diagnostic[] {
-  return [];
+export function runRules(project: LoadedProject): Diagnostic[] {
+  return [...runIntentRules(project)];
 }
