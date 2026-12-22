@@ -1,5 +1,5 @@
 /**
- * Package smoke test (PLANS.md Week 4): pack the package, install the
+ * Package smoke test: pack the package, install the
  * tarball into a clean sample-bot project, and run the installed
  * `lintcord` binary against it. Proves a clean install can run the CLI
  * and report supported findings reproducibly, with the documented exit

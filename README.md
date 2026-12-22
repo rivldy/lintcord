@@ -7,9 +7,10 @@ and explains each finding with a source location and evidence.
 
 > **Status: MVP.** Project discovery, TypeScript program loading, the
 > diagnostic model, the CLI, the Gateway intent rules, and the
-> permission call-site rules are in place (see `PLANS.md` for the
-> roadmap and `AGENTS.md` for the accuracy rules every rule must
-> satisfy).
+> permission call-site rules are in place. See [`SKILLS.md`](SKILLS.md)
+> for the agent workflow for running and interpreting a scan, and
+> [`AGENTS.md`](AGENTS.md) for the accuracy rules every rule must
+> satisfy.
 
 ## Principles
 

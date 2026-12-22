@@ -1,6 +1,6 @@
 # AGENTS.md — Instructions for Coding Agents
 
-These instructions apply to all work in this repository. Read `PLANS.md` before implementing or changing product behavior.
+These instructions apply to all work in this repository. Read `SKILLS.md` before implementing or changing product behavior.
 
 ## 1. Project mission
 
@@ -10,13 +10,13 @@ The product's trust depends on **correct findings, useful explanations, and low 
 
 ## 2. Before making changes
 
-1. Read `PLANS.md` and this file.
+1. Read `SKILLS.md` and this file.
 2. Inspect the existing repository structure, `package.json`, lockfile, TypeScript configuration, tests, and current implementation before proposing changes.
-3. Identify the smallest implementation slice that advances the current roadmap phase.
+3. Identify the smallest implementation slice that satisfies the requested change.
 4. Preserve existing project conventions unless there is a concrete reason to change them.
 5. Do not silently expand the MVP or introduce a framework, database, service, or workspace that the task does not require.
 
-If the repository state conflicts with `PLANS.md`, explain the conflict and prefer the actual tested implementation over an outdated planning assumption. Update the plan when a deliberate product decision changes.
+If the repository state conflicts with `SKILLS.md`, explain the conflict and prefer the actual tested implementation over outdated guidance. Update `SKILLS.md` when a deliberate product decision changes.
 
 ## 3. Non-negotiable product constraints
 
@@ -44,7 +44,7 @@ If the repository state conflicts with `PLANS.md`, explain the conflict and pref
 
 ### Discord.js compatibility
 
-- The initial compatibility target is Discord.js v14.x, as defined in `PLANS.md`.
+- The compatibility target is Discord.js v14.x, as documented in `SKILLS.md` and the README.
 - Keep Discord.js-specific behavior isolated behind rule metadata and compatibility helpers where useful.
 - Verify every event-to-intent or method-to-permission mapping against official Discord/discord.js documentation before shipping it.
 - Record the relevant documentation URL in the rule definition or its adjacent documentation.
@@ -116,7 +116,7 @@ Do not call an observation “missing” if the analyzer cannot reliably associa
 - Findings must be deterministic in ordering (for example, file path, line, then rule ID).
 - Human-readable output should be concise but include enough context to explain why a finding exists and how to investigate it.
 - Do not claim a fix is guaranteed to resolve a live Discord failure.
-- Keep exit-code behavior aligned with `PLANS.md`; do not make warnings fail CI by accident.
+- Keep exit-code behavior aligned with `SKILLS.md` and the README; do not make warnings fail CI by accident.
 - If a machine-readable output is added, document its schema and add snapshot/schema tests.
 
 ## 7. Testing expectations
@@ -155,7 +155,7 @@ A rule is not complete merely because its positive example passes. False-positiv
 - Keep README examples aligned with the implementation and supported Discord.js versions.
 - Document unsupported patterns and known analysis limitations instead of hiding them.
 - When adding a rule, include its documentation reference and test fixture in the same change.
-- When behavior, scope, or roadmap changes, update `PLANS.md` in the same change.
+- When behavior or scope changes, update `SKILLS.md` in the same change.
 - Avoid claiming “complete Discord.js support”; describe the specific supported rules and versions.
 - Keep changes focused. Do not reformat or rename unrelated files as part of a feature change.
 
@@ -163,11 +163,11 @@ A rule is not complete merely because its positive example passes. False-positiv
 
 Before marking a task complete:
 
-- [ ] The implementation matches the requested scope and `PLANS.md`.
+- [ ] The implementation matches the requested scope and `SKILLS.md`.
 - [ ] New rules include stable IDs, documentation references, and positive/negative/uncertainty tests.
 - [ ] Existing tests and relevant type checks pass.
 - [ ] No unexpected source files or generated outputs were modified.
 - [ ] CLI output and exit codes match the documented behavior.
 - [ ] Limitations and compatibility claims are accurate.
-- [ ] `PLANS.md` and README are updated when product behavior or scope changed.
+- [ ] `SKILLS.md` and README are updated when product behavior or scope changed.
 - [ ] The final report states what changed, tests run, and any remaining limitations.
