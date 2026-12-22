@@ -6,9 +6,9 @@ operations without the corresponding configured intents or permissions,
 and explains each finding with a source location and evidence.
 
 > **Status: pre-release.** Project discovery, TypeScript program
-> loading, the diagnostic model, the CLI, and the Gateway intent rules
-> are in place. Permission call-site rules are next (see `PLANS.md` for
-> the roadmap and `AGENTS.md` for the accuracy rules every rule must
+> loading, the diagnostic model, the CLI, the Gateway intent rules, and
+> the permission call-site rules are in place (see `PLANS.md` for the
+> roadmap and `AGENTS.md` for the accuracy rules every rule must
 > satisfy).
 
 ## Principles
@@ -78,6 +78,28 @@ Events Discord sends without any intent (`interactionCreate`,
 names and unresolvable client configurations are reported as unknown,
 not as definite failures. A privileged intent present in code does not
 prove it is enabled in the Developer Portal, and findings say so.
+
+## Permission rules
+
+Lintcord also reports the bot permission each recognized Discord.js
+call requires, as warnings (`PERM001`–`PERM027`): for example
+`member.timeout(...)` needs `ModerateMembers`, `member.kick(...)` needs
+`KickMembers`, deleting another user's message needs `ManageMessages`,
+and sending in a guild channel needs `SendMessages` (threads need
+`SendMessagesInThreads`; DMs need neither).
+
+The receiver's class must resolve to a discord.js class through the
+TypeChecker (or an explicit type annotation imported from discord.js),
+so a method that merely shares a name on an unrelated object is never
+reported. Context-dependent requirements — deleting the bot's own
+message, changing its own nickname, creating expressions or scheduled
+events versus managing other people's — are reported at medium
+confidence with the caveat spelled out.
+
+A permission finding is a code-level requirement, not proof about a
+live guild: effective permissions also depend on the bot's roles,
+channel overwrites, and role hierarchy, which lintcord cannot inspect
+and every finding says so.
 
 ## Development
 
