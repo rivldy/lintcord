@@ -53,11 +53,12 @@ test("message and send calls distinguish guild, thread, and DM context", () => {
     "PERM008",
     "PERM007",
     "PERM023",
+    "PERM031",
     "PERM024",
     "PERM006",
   ]);
   assert.match(diagnostics[3].message, /SendMessages$/);
-  assert.match(diagnostics[4].message, /SendMessagesInThreads/);
+  assert.match(diagnostics[5].message, /SendMessagesInThreads/);
 });
 
 test("channel, role, overwrite, webhook, and guild management calls", () => {
@@ -99,4 +100,25 @@ test("same-named methods on unrelated objects are never reported", () => {
 test("explicit discord.js type annotations resolve without the package", () => {
   const diagnostics = scanFixture("annotation-only");
   assert.deepEqual(ruleIds(diagnostics), ["PERM001", "PERM004"]);
+});
+
+test("message payload options and history fetching", () => {
+  const diagnostics = scanFixture("message-options");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM023",
+    "PERM028",
+    "PERM029",
+    "PERM031",
+    "PERM023",
+    "PERM028",
+    "PERM030",
+    "PERM023",
+    "PERM023",
+  ]);
+  // embeds: [] is statically empty and must not report EmbedLinks;
+  // the two alias-channel sends are any-of SendMessages(InThreads).
+  const embedFindings = diagnostics.filter(
+    (diagnostic) => diagnostic.ruleId === "PERM028",
+  );
+  assert.equal(embedFindings.length, 2);
 });

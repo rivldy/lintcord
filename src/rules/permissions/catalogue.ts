@@ -422,6 +422,23 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
     ["fetch"],
     ["ManageGuild"],
   ),
+  // PERM030 — ReadMessageHistory.
+  ...requirement(
+    "PERM030",
+    ["MessageManager"],
+    ["fetch", "fetchPins", "fetchPinned"],
+    ["ReadMessageHistory"],
+    "medium",
+    "Fetching message history in a guild channel needs ReadMessageHistory (and ViewChannel); fetching in DMs does not.",
+  ),
+  ...requirement(
+    "PERM030",
+    ["Message"],
+    ["fetchReference"],
+    ["ReadMessageHistory"],
+    "medium",
+    "Fetching a referenced message in a guild channel needs ReadMessageHistory (and ViewChannel); in DMs it does not.",
+  ),
   // PERM027 — auto-moderation rules are managed with ManageGuild.
   ...requirement(
     "PERM027",

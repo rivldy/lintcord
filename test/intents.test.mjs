@@ -42,7 +42,7 @@ test("a client with the required intent produces no findings", () => {
 
 test("reading message.content without MessageContent warns (INTENT003)", () => {
   const diagnostics = scanFixture("message-content");
-  assert.deepEqual(ruleIds(diagnostics), ["INTENT003"]);
+  assert.deepEqual(ruleIds(diagnostics), ["INTENT003", "PERM023", "PERM031"]);
   assert.equal(diagnostics[0].severity, "warning");
   assert.equal(diagnostics[0].confidence, "medium");
   assert.equal(diagnostics[0].location.startLine, 8);
