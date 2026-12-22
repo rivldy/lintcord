@@ -1,8 +1,26 @@
 {
   "name": "lintcord",
-  "version": "0.3.0",
-  "private": true,
+  "version": "0.4.0",
   "description": "Local-first static analysis CLI for Discord.js projects: Gateway intent and bot-permission checks with source evidence.",
+  "license": "MIT",
+  "author": "Akbar Rivaldy",
+  "homepage": "https://github.com/rivldy/lintcord#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/rivldy/lintcord.git"
+  },
+  "bugs": {
+    "url": "https://github.com/rivldy/lintcord/issues"
+  },
+  "keywords": [
+    "discord.js",
+    "discord",
+    "static-analysis",
+    "linter",
+    "gateway-intents",
+    "permissions",
+    "typescript"
+  ],
   "type": "module",
   "bin": {
     "lintcord": "./dist/cli/main.js"
@@ -17,12 +35,16 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "pnpm run build && node --test test/*.test.mjs"
+    "test": "pnpm run build && node --test test/*.test.mjs",
+    "smoke": "node scripts/smoke.mjs",
+    "prepublishOnly": "pnpm run build && pnpm test"
   },
   "engines": {
     "node": ">=22"
@@ -34,5 +56,9 @@
   "devDependencies": {
     "@types/node": "^22.20.8",
     "discord.js": "^14.28.1"
+  },
+  "sideEffects": false,
+  "publishConfig": {
+    "access": "public"
   }
 }

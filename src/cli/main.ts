@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { scanProject } from "../analysis/scan.js";
 import { exitCodeForDiagnostics } from "../diagnostics/types.js";
@@ -65,9 +65,17 @@ export function main(
 }
 
 const entryPoint = process.argv[1];
-if (
-  entryPoint !== undefined &&
-  import.meta.url === pathToFileURL(entryPoint).href
-) {
+let isEntryPoint = false;
+if (entryPoint !== undefined) {
+  try {
+    // Resolve symlinks: package managers expose the bin through a
+    // node_modules/.bin symlink, so argv[1] is not this file's path.
+    isEntryPoint =
+      import.meta.url === pathToFileURL(realpathSync(entryPoint)).href;
+  } catch {
+    isEntryPoint = import.meta.url === pathToFileURL(entryPoint).href;
+  }
+}
+if (isEntryPoint) {
   process.exitCode = main();
 }

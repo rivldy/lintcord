@@ -41,5 +41,15 @@ export function formatDiagnostics(
     return lines.join("\n");
   });
 
-  return `${blocks.join("\n\n")}\n`;
+  const counts = { error: 0, warning: 0, info: 0 };
+  for (const diagnostic of diagnostics) {
+    counts[diagnostic.severity] += 1;
+  }
+  const plural = (count: number, noun: string) =>
+    `${count} ${noun}${count === 1 ? "" : "s"}`;
+  const summary =
+    `${plural(diagnostics.length, "finding")} ` +
+    `(${plural(counts.error, "error")}, ${plural(counts.warning, "warning")}, ${plural(counts.info, "info")})`;
+
+  return `${blocks.join("\n\n")}\n\n${summary}\n`;
 }

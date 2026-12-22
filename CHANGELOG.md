@@ -1,0 +1,26 @@
+# Changelog
+
+## 0.4.0 — 2026-12-22
+
+Week 4 hardening: summary line in text output, package metadata and
+LICENSE for publication, clean-install package smoke test, and complete
+README documentation (usage, exit codes, rule catalogue, limitations).
+
+## 0.3.0 — 2026-12-22
+
+Permission call-site rules (`PERM001`–`PERM027`): type-aware receiver
+resolution with a verified method-to-permission catalogue and
+contextual caveats.
+
+## 0.2.0 — 2026-12-22
+
+Gateway intent rules (`INTENT000`–`INTENT019`): event registrations are
+resolved to their specific `Client` configuration across files and
+aliases; dynamic configurations are reported as unknown, never as
+definite failures.
+
+## 0.1.0 — 2026-12-22
+
+Foundation: pnpm package bootstrap, CLI (`--project`/`--help`/`--version`),
+tsconfig discovery and TypeScript `Program` loading, diagnostic model,
+text formatter, and fixture test harness.
