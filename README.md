@@ -5,11 +5,11 @@ whether statically visible code appears to use Gateway events or Discord
 operations without the corresponding configured intents or permissions,
 and explains each finding with a source location and evidence.
 
-> **Status: pre-release foundation.** Project discovery, TypeScript
-> program loading, the diagnostic model, and the CLI are in place, but no
-> intent or permission rules ship yet — a successful scan currently
-> reports `No findings.` See `PLANS.md` for the roadmap and `AGENTS.md`
-> for the accuracy rules every future rule must satisfy.
+> **Status: pre-release.** Project discovery, TypeScript program
+> loading, the diagnostic model, the CLI, and the Gateway intent rules
+> are in place. Permission call-site rules are next (see `PLANS.md` for
+> the roadmap and `AGENTS.md` for the accuracy rules every rule must
+> satisfy).
 
 ## Principles
 
@@ -57,6 +57,27 @@ Exit codes:
 | `2` | Usage, project configuration, or analysis setup error. |
 
 Warnings and info findings do not fail the scan by default.
+
+## Intent rules
+
+Lintcord resolves each `client.on(...)` / `client.once(...)` registration
+to the specific `new Client(...)` it belongs to — across files, import
+aliases, imported intent constants, and multiple clients — and compares
+the event against that client's statically visible `intents`:
+
+| Rule | Checks |
+| ---- | ------ |
+| `INTENT000` | Info: a client's intents could not be verified statically (dynamic configuration). Never an error. |
+| `INTENT001` | Member events (`guildMemberAdd`/`Remove`/`Update`) without the privileged `GuildMembers` intent. |
+| `INTENT002` | Message events without `GuildMessages` or `DirectMessages`. |
+| `INTENT003` | Reading `message.content`/`embeds`/`attachments`/`components`/`poll` in a handler without the privileged `MessageContent` intent (warning; Discord's DM/mention/own-message exceptions are noted). Listening to `messageCreate` alone never triggers this. |
+| `INTENT004`–`INTENT019` | The remaining documented event-to-intent mappings: guilds/channels/threads, moderation, expressions, integrations, webhooks, invites, voice states, presences (privileged), reactions, typing, scheduled events, auto-moderation, polls, channel pins, and bulk message deletion. Guild/DM event pairs accept either variant, so a DM-only bot is not flagged for missing guild intents. |
+
+Events Discord sends without any intent (`interactionCreate`,
+`clientReady`, `error`, ...) never produce findings. Dynamic event
+names and unresolvable client configurations are reported as unknown,
+not as definite failures. A privileged intent present in code does not
+prove it is enabled in the Developer Portal, and findings say so.
 
 ## Development
 
