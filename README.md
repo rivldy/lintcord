@@ -50,19 +50,21 @@ Or install it as a dev dependency (`pnpm add -D lintcord`) and run
 Example output:
 
 ```text
-1 finding  ✖ 1 error
+1 finding  ✖ 1 error · 12 files scanned · 1.8s
 
-✖ [INTENT001] Missing Gateway intent: GuildMembers
-  src/index.ts:5:1  guildMemberAdd
-  Evidence:   Discord only delivers the guildMemberAdd event to apps that identify with
-              the GuildMembers intent, and this Client's statically visible intents do
-              not include it. Reference:
-              https://discord.com/developers/docs/events/gateway#list-of-intents and
-              https://discord.com/developers/docs/events/gateway#privileged-intents
-  Fix:        Include GatewayIntentBits.GuildMembers in this Client's intents option.
-  Note:       Privileged intent: also enable it in the Discord Developer Portal (not
-              verifiable from source).
-  Confidence: high
+╭── ✖ [INTENT001] Missing Gateway intent: GuildMembers ────────────────────────────────╮
+│ src/index.ts:5:1  guildMemberAdd                                                     │
+│                                                                                      │
+│ Evidence:   Discord only delivers the guildMemberAdd event to apps that identify     │
+│             with the GuildMembers intent, and this Client's statically visible       │
+│             intents do not include it. Reference:                                    │
+│             https://discord.com/developers/docs/events/gateway#list-of-intents and   │
+│             https://discord.com/developers/docs/events/gateway#privileged-intents    │
+│ Fix:        Include GatewayIntentBits.GuildMembers in this Client's intents option.  │
+│ Note:       Privileged intent: also enable it in the Discord Developer Portal (not   │
+│             verifiable from source).                                                 │
+│ Confidence: high                                                                     │
+╰──────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 `--project` accepts a `tsconfig.json` path or a directory containing one.
@@ -79,10 +81,11 @@ Exit codes:
 
 Warnings and info findings do not fail the scan by default.
 
-Output is wrapped to your terminal width with a summary line first;
-identical findings are grouped into one block listing every location.
-Colors appear only on a terminal and can be disabled with `--no-color`
-or the `NO_COLOR` environment variable.
+Each distinct finding is a panel sized to your terminal, with a summary
+line first (including files scanned and scan time); identical findings
+are grouped into one panel listing every location. Colors appear only
+on a terminal and can be disabled with `--no-color` or the `NO_COLOR`
+environment variable.
 
 ## Intent rules
 

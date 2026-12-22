@@ -175,7 +175,7 @@ test("CLI --help and --version exit 0", () => {
 test("CLI scans the current project and exits 0 with no findings", () => {
   const result = runCli([], basicBot);
   assert.equal(result.status, 0);
-  assert.equal(result.stdout, "✓ No findings.\n");
+  assert.match(result.stdout, /^✓ No findings\. · \d+ files? scanned · [\d.]+m?s\n$/);
 });
 
 test("CLI usage errors exit 2", () => {
@@ -237,8 +237,9 @@ test("formatter groups identical findings and wraps prose", () => {
   for (const line of output.split("\n")) {
     assert.ok(line.length <= 72, `line too long: ${line}`);
   }
-  assert.match(output, /\n {2}Evidence: {3}TextChannel\.send/);
-  assert.match(output, /\n {14}\S/);
+  assert.match(output, /│ Evidence: {3}TextChannel\.send/);
+  assert.match(output, /╭── ⚠ \[PERM023\]/);
+  assert.match(output, /╰─+╯/);
   // No ANSI colors unless requested.
   assert.ok(!output.includes("\u001b["));
   const colored = formatDiagnostics([finding(10)], { color: true });

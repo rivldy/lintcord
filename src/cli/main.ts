@@ -39,12 +39,19 @@ export function main(
         process.stdout.write(`${readVersion()}\n`);
         return 0;
       case "scan": {
-        const result = scanProject({
-          cwd,
-          ...(action.projectPath !== undefined
-            ? { projectPath: action.projectPath }
-            : {}),
-        });
+        const startedAt = performance.now();
+        const stopSpinner = startSpinner();
+        let result;
+        try {
+          result = scanProject({
+            cwd,
+            ...(action.projectPath !== undefined
+              ? { projectPath: action.projectPath }
+              : {}),
+          });
+        } finally {
+          stopSpinner();
+        }
         const useColor =
           action.color ??
           (process.stdout.isTTY === true &&
@@ -55,6 +62,8 @@ export function main(
             ...(process.stdout.columns !== undefined
               ? { width: process.stdout.columns }
               : {}),
+            sourceFileCount: result.sourceFileCount,
+            durationMs: performance.now() - startedAt,
           }),
         );
         return exitCodeForDiagnostics(result.diagnostics);
@@ -89,4 +98,28 @@ if (entryPoint !== undefined) {
 }
 if (isEntryPoint) {
   process.exitCode = main();
+}
+
+/**
+ * "Scanning…" indicator on stderr while a scan runs. Only on a
+ * TTY, so pipes, CI logs, and captured output stay clean. Returns a
+ * stop function that erases the indicator line.
+ */
+function startSpinner(): () => void {
+  if (process.stderr.isTTY !== true) {
+    return () => {};
+  }
+  const frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+  let frame = 0;
+  const render = () => {
+    process.stderr.write(`\r${frames[frame % frames.length]} Scanning…`);
+    frame += 1;
+  };
+  render();
+  const timer = setInterval(render, 80);
+  timer.unref();
+  return () => {
+    clearInterval(timer);
+    process.stderr.write("\r\u001b[K");
+  };
 }

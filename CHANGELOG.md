@@ -2,10 +2,12 @@
 
 ## 0.4.1 — 2026-12-22
 
-Terminal output redesign: summary line first, identical findings grouped
-with every location listed, prose wrapped to the terminal width with
-aligned labels, colors on a TTY (disabled by `--no-color`/`NO_COLOR`,
-never in pipes or CI), and shorter evidence/fix/note text.
+Terminal output redesign: summary line first (with files scanned and
+scan time), each distinct finding as a rounded panel sized to the
+terminal, identical findings grouped with every location listed,
+aligned Evidence/Fix/Note/Confidence labels, colors on a TTY (disabled
+by `--no-color`/`NO_COLOR`, never in pipes or CI), a "Scanning…"
+indicator on a TTY, and shorter evidence/fix/note text.
 
 ## 0.4.0 — 2026-12-22
 
