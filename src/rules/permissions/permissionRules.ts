@@ -29,7 +29,7 @@ const KNOWN_METHODS = new Set<string>([
 ]);
 
 /**
- * Permission call-site rules (PLANS.md Week 3).
+ * Permission call-site rules.
  *
  * A call is only reported when the receiver's class was resolved to a
  * discord.js class — through the TypeChecker when discord.js is

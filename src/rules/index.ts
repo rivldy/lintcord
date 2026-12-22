@@ -6,8 +6,8 @@ import { runPermissionRules } from "./permissions/permissionRules.js";
 /**
  * Rule registry.
  *
- * Gateway intent rules (PLANS.md Week 2) live in `intents/`; permission
- * call-site rules (Week 3) live in `permissions/`. Every shipped rule
+ * Gateway intent rules live in `intents/`; permission
+ * call-site rules live in `permissions/`. Every shipped rule
  * satisfies AGENTS.md section 5: stable ID, documented Discord.js v14
  * mapping with an official documentation URL, severity/confidence
  * policy, and positive, negative, alias, and dynamic/unresolved tests.

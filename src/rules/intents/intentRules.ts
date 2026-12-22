@@ -19,7 +19,7 @@ import {
 } from "./catalogue.js";
 
 /**
- * Gateway intent rules (PLANS.md Week 2).
+ * Gateway intent rules.
  *
  * The analyzer only reports a missing intent when all three facts were
  * resolved statically: the registration belongs to a specific

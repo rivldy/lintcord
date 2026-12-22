@@ -3,7 +3,7 @@
  *
  * A diagnostic is evidence, not a verdict about a live Discord server:
  * it states what was resolved statically, where, and with what confidence.
- * See PLANS.md sections 5D and 6 for the product rules behind these fields.
+ * See SKILLS.md and AGENTS.md for the product rules behind these fields.
  */
 
 export type DiagnosticCategory = "intent" | "permission" | "configuration";
@@ -81,7 +81,7 @@ export function sortDiagnostics(
 }
 
 /**
- * Exit-code policy from PLANS.md section 8: only error-severity findings
+ * Exit-code policy: only error-severity findings
  * fail the scan by default. Warnings and info findings never fail CI
  * unless a future, explicitly documented option says otherwise.
  */

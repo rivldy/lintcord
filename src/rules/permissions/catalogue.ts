@@ -1,5 +1,5 @@
 /**
- * Curated Discord.js method-to-permission catalogue (PLANS.md Week 3).
+ * Curated Discord.js method-to-permission catalogue.
  *
  * Permission meanings were verified against the official Discord
  * permissions documentation (bitwise flag table, permission hierarchy,
