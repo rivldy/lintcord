@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.4.2 — 2026-12-22
+
+Permission coverage from a live-bot scan: `EmbedLinks` (`PERM028`) and
+`AttachFiles` (`PERM029`) from statically visible `embeds`/`files`
+message options, `ReadMessageHistory` (`PERM030`) from message-history
+fetching, the implicit `ViewChannel` prerequisite (`PERM031`, once per
+scan), `message.reply(...)`, and sends through `TextBasedChannel` /
+`GuildTextBasedChannel` / `SendableChannels` aliases. Also a scan-speed
+fix: calls whose method name can never produce a finding no longer pay
+for TypeChecker resolution.
+
 ## 0.4.1 — 2026-12-22
 
 Terminal output redesign: summary line first (with files scanned and

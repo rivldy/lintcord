@@ -111,7 +111,7 @@ prove it is enabled in the Developer Portal, and findings say so.
 ## Permission rules
 
 Lintcord also reports the bot permission each recognized Discord.js
-call requires, as warnings (`PERM001`–`PERM027`): for example
+call requires, as warnings (`PERM001`–`PERM031`): for example
 `member.timeout(...)` needs `ModerateMembers`, `member.kick(...)` needs
 `KickMembers`, deleting another user's message needs `ManageMessages`,
 and sending in a guild channel needs `SendMessages` (threads need
@@ -124,6 +124,15 @@ reported. Context-dependent requirements — deleting the bot's own
 message, changing its own nickname, creating expressions or scheduled
 events versus managing other people's — are reported at medium
 confidence with the caveat spelled out.
+
+Message payloads are argument-sensitive: sending `embeds` needs
+`EmbedLinks`, attaching `files` needs `AttachFiles`, fetching message
+history needs `ReadMessageHistory`, and guild channel message
+operations also report the implicit `ViewChannel` prerequisite once per
+scan. `message.reply(...)` and sends through `TextBasedChannel` /
+`GuildTextBasedChannel` aliases are recognized too. Interaction
+responses (`interaction.reply` and friends) go through the interaction
+webhook and need none of these.
 
 A permission finding is a code-level requirement, not proof about a
 live guild: effective permissions also depend on the bot's roles,

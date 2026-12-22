@@ -9,10 +9,24 @@ import {
 } from "../../project/loadProject.js";
 import {
   CLASS_PARENTS,
+  PERMISSION_REQUIREMENTS,
   PERMISSIONS_DOCS_URL,
   requirementsFor,
   type PermissionRequirement,
 } from "./catalogue.js";
+
+/**
+ * Method names that can ever produce a permission finding. Checked
+ * before any type resolution, so unrelated calls never pay for
+ * TypeChecker queries — this keeps large-bot scans fast.
+ */
+const KNOWN_METHODS = new Set<string>([
+  ...PERMISSION_REQUIREMENTS.map((entry) => entry.method),
+  "send",
+  "reply",
+  "edit",
+  "create",
+]);
 
 /**
  * Permission call-site rules (PLANS.md Week 3).
@@ -123,7 +137,42 @@ class PermissionAnalyzer {
     for (const sourceFile of this.#project.sourceFiles) {
       this.#visit(sourceFile);
     }
+    this.#addViewChannelPrerequisite();
     return this.#diagnostics;
+  }
+
+  /**
+   * ViewChannel is an implicit prerequisite for guild channel message
+   * operations (Discord docs: denying ViewChannel implicitly denies the
+   * other channel permissions). Reported once per scan, at the first
+   * such operation, instead of repeating it on every call site.
+   */
+  #addViewChannelPrerequisite(): void {
+    const trigger = this.#diagnostics.find(
+      (diagnostic) =>
+        ["PERM023", "PERM024", "PERM028", "PERM029", "PERM030"].includes(
+          diagnostic.ruleId,
+        ) || diagnostic.trigger?.includes("bulkDelete") === true,
+    );
+    if (trigger === undefined) {
+      return;
+    }
+    this.#diagnostics.push({
+      ruleId: "PERM031",
+      category: "permission",
+      severity: "warning",
+      confidence: "medium",
+      message: "Required bot permission: ViewChannel",
+      location: trigger.location,
+      ...(trigger.trigger !== undefined ? { trigger: trigger.trigger } : {}),
+      evidence:
+        "Guild channel message operations implicitly require ViewChannel: denying it implicitly denies the other channel permissions. " +
+        `Reference: ${PERMISSIONS_DOCS_URL}`,
+      remediation:
+        "Grant PermissionFlagsBits.ViewChannel to the bot's role or invite permissions, then verify its effective permissions in the guild.",
+      limitation:
+        "Code-level requirement only — live roles and channel overwrites are not verified. Operations that only ever run in DMs do not need ViewChannel.",
+    });
   }
 
   #visit(node: ts.Node): void {
@@ -139,6 +188,9 @@ class PermissionAnalyzer {
       return;
     }
     const method = callee.name.text;
+    if (!KNOWN_METHODS.has(method)) {
+      return;
+    }
     const receiverClasses = this.#receiverClasses(callee.expression, new Set());
     if (receiverClasses.size === 0) {
       return;
@@ -146,6 +198,25 @@ class PermissionAnalyzer {
 
     if (method === "send") {
       this.#checkSend(call, receiverClasses);
+      return;
+    }
+    if (method === "reply" && receiverClasses.has("Message")) {
+      this.#diagnostics.push(
+        this.#diagnostic(call, "Message", "reply", {
+          ruleId: "PERM023",
+          receiverClasses: ["Message"],
+          method: "reply",
+          requiredAnyOf: ["SendMessages", "SendMessagesInThreads"],
+          confidence: "medium",
+          caveat:
+            "Replying in a guild channel needs SendMessages and in a thread SendMessagesInThreads; replying in DMs needs neither. Channel permission overwrites can also change the effective permission.",
+        }),
+      );
+      this.#checkMessageOptions(call, "Message", "reply");
+      return;
+    }
+    if (method === "edit" && receiverClasses.has("Message")) {
+      this.#checkMessageOptions(call, "Message", "edit");
       return;
     }
     if (
@@ -182,6 +253,29 @@ class PermissionAnalyzer {
 
   #checkSend(call: ts.CallExpression, receiverClasses: Set<string>): void {
     const classes = [...receiverClasses];
+    const alias = classes.find(
+      (name) =>
+        name === "TextBasedChannel" ||
+        name === "GuildTextBasedChannel" ||
+        name === "SendableChannels",
+    );
+    if (alias !== undefined) {
+      const guildOnly = alias === "GuildTextBasedChannel";
+      this.#diagnostics.push(
+        this.#diagnostic(call, alias, "send", {
+          ruleId: "PERM023",
+          receiverClasses: [alias],
+          method: "send",
+          requiredAnyOf: ["SendMessages", "SendMessagesInThreads"],
+          confidence: guildOnly ? "high" : "medium",
+          caveat: guildOnly
+            ? "Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads. Channel permission overwrites can also change the effective permission."
+            : "Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads; sending in DMs needs neither. Channel permission overwrites can also change the effective permission.",
+        }),
+      );
+      this.#checkMessageOptions(call, alias, "send");
+      return;
+    }
     const guildText = classes.filter((name) => GUILD_TEXT_SENDERS.has(name));
     const thread = classes.filter((name) => THREAD_SENDERS.has(name));
     const dm = classes.filter((name) => DM_SENDERS.has(name));
@@ -206,6 +300,7 @@ class PermissionAnalyzer {
             "Channel permission overwrites can change the bot's effective permission in a specific channel.",
         }),
       );
+      this.#checkMessageOptions(call, guildText[0] as string, "send");
       return;
     }
     if (dm.length === 0 && other.length === 0 && guildText.length === 0) {
@@ -220,6 +315,7 @@ class PermissionAnalyzer {
             "Channel permission overwrites can change the bot's effective permission in a specific channel.",
         }),
       );
+      this.#checkMessageOptions(call, thread[0] as string, "send");
       return;
     }
     // Mixed guild/DM/thread channel union: the requirement depends on
@@ -235,6 +331,96 @@ class PermissionAnalyzer {
           "Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads; sending in DMs needs neither. Channel permission overwrites can also change the effective permission.",
       }),
     );
+    this.#checkMessageOptions(call, classes[0] as string, "send");
+  }
+
+  /**
+   * Argument-sensitive permissions: a message payload with `embeds`
+   * needs EmbedLinks and with `files` needs AttachFiles in guild
+   * channels. Only statically visible, non-empty options are reported;
+   * dynamic payloads stay unknown. Interaction responses are excluded
+   * by the caller (they go through the interaction webhook).
+   */
+  #checkMessageOptions(
+    call: ts.CallExpression,
+    receiverClass: string,
+    method: string,
+  ): void {
+    const options = this.#resolveObjectLiteral(call.arguments[0]);
+    if (options === undefined) {
+      return;
+    }
+    const present = new Set<string>();
+    for (const property of options.properties) {
+      if (
+        ts.isPropertyAssignment(property) &&
+        (property.name.getText() === "embeds" ||
+          property.name.getText() === "files")
+      ) {
+        const value = this.#unwrap(property.initializer);
+        if (ts.isArrayLiteralExpression(value) && value.elements.length === 0) {
+          continue;
+        }
+        present.add(property.name.getText());
+      } else if (
+        ts.isShorthandPropertyAssignment(property) &&
+        (property.name.text === "embeds" || property.name.text === "files")
+      ) {
+        present.add(property.name.text);
+      }
+    }
+    if (present.has("embeds")) {
+      this.#diagnostics.push(
+        this.#diagnostic(call, receiverClass, method, {
+          ruleId: "PERM028",
+          receiverClasses: [receiverClass],
+          method,
+          requiredAnyOf: ["EmbedLinks"],
+          confidence: "medium",
+          caveat:
+            "Sending embeds in a guild channel needs EmbedLinks; in DMs it does not. Channel permission overwrites can also change the effective permission.",
+        }),
+      );
+    }
+    if (present.has("files")) {
+      this.#diagnostics.push(
+        this.#diagnostic(call, receiverClass, method, {
+          ruleId: "PERM029",
+          receiverClasses: [receiverClass],
+          method,
+          requiredAnyOf: ["AttachFiles"],
+          confidence: "medium",
+          caveat:
+            "Attaching files in a guild channel needs AttachFiles; in DMs it does not. Channel permission overwrites can also change the effective permission.",
+        }),
+      );
+    }
+  }
+
+  #resolveObjectLiteral(
+    expression: ts.Expression | undefined,
+  ): ts.ObjectLiteralExpression | undefined {
+    if (expression === undefined) {
+      return undefined;
+    }
+    const unwrapped = this.#unwrap(expression);
+    if (ts.isObjectLiteralExpression(unwrapped)) {
+      return unwrapped;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined
+      ) {
+        const initializer = this.#unwrap(declaration.initializer);
+        if (ts.isObjectLiteralExpression(initializer)) {
+          return initializer;
+        }
+      }
+    }
+    return undefined;
   }
 
   #checkThreadCreate(call: ts.CallExpression, receiverClasses: Set<string>): void {
