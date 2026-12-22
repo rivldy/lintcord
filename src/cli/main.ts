@@ -45,7 +45,18 @@ export function main(
             ? { projectPath: action.projectPath }
             : {}),
         });
-        process.stdout.write(formatDiagnostics(result.diagnostics));
+        const useColor =
+          action.color ??
+          (process.stdout.isTTY === true &&
+            process.env.NO_COLOR === undefined);
+        process.stdout.write(
+          formatDiagnostics(result.diagnostics, {
+            color: useColor,
+            ...(process.stdout.columns !== undefined
+              ? { width: process.stdout.columns }
+              : {}),
+          }),
+        );
         return exitCodeForDiagnostics(result.diagnostics);
       }
     }

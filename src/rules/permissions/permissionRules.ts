@@ -299,7 +299,7 @@ class PermissionAnalyzer {
   ): Diagnostic {
     const required = entry.requiredAnyOf;
     const limitations = [
-      "This is a code-level requirement only: lintcord cannot verify the bot's effective permissions in a live guild, which also depend on its roles and channel overwrites.",
+      "Code-level requirement only — live roles and channel overwrites are not verified.",
     ];
     if (entry.caveat !== undefined) {
       limitations.push(entry.caveat);
@@ -316,11 +316,11 @@ class PermissionAnalyzer {
       location: this.#location(call),
       trigger: `${receiverClass}.${method}(...)`,
       evidence:
-        `${receiverClass}.${method} requires the ${required.join(" or ")} permission. ` +
+        `${receiverClass}.${method} requires ${required.join(" or ")}. ` +
         `Reference: ${PERMISSIONS_DOCS_URL}`,
       remediation:
         `Grant ${required.map((name) => `PermissionFlagsBits.${name}`).join(" or ")} ` +
-        "to the bot's role (or include it in the invite permissions), then confirm the bot's effective permissions in the target guild.",
+        "to the bot's role or invite permissions, then verify its effective permissions in the guild.",
       limitation: limitations.join(" "),
     };
   }

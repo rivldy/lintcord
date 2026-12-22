@@ -40,7 +40,7 @@ test("moderation calls report their required permissions", () => {
   assert.equal(timeout.confidence, "high");
   assert.equal(timeout.trigger, "GuildMember.timeout(...)");
   assert.match(timeout.message, /ModerateMembers/);
-  assert.match(timeout.limitation, /cannot verify the bot's effective permissions/);
+  assert.match(timeout.limitation, /live roles and channel overwrites are not verified/);
   assert.match(timeout.limitation, /Role hierarchy/);
   // setNickname is context-dependent: own nickname needs less.
   assert.equal(diagnostics[4].confidence, "medium");
