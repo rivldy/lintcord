@@ -1,0 +1,102 @@
+import assert from "node:assert/strict";
+import path from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { scanProject } from "../dist/index.js";
+
+const repoRoot = path.dirname(
+  fileURLToPath(new URL("../package.json", import.meta.url)),
+);
+
+function scanFixture(name) {
+  return scanProject({
+    cwd: repoRoot,
+    projectPath: path.join(repoRoot, "test", "fixtures", name),
+  }).diagnostics;
+}
+
+function ruleIds(diagnostics) {
+  return diagnostics.map((diagnostic) => diagnostic.ruleId);
+}
+
+test("moderation calls report their required permissions", () => {
+  const diagnostics = scanFixture("moderation-permissions");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM001",
+    "PERM002",
+    "PERM003",
+    "PERM004",
+    "PERM005",
+    "PERM003",
+  ]);
+  assert.ok(
+    diagnostics.every(
+      (diagnostic) =>
+        diagnostic.severity === "warning" &&
+        diagnostic.category === "permission",
+    ),
+  );
+  const [timeout] = diagnostics;
+  assert.equal(timeout.confidence, "high");
+  assert.equal(timeout.trigger, "GuildMember.timeout(...)");
+  assert.match(timeout.message, /ModerateMembers/);
+  assert.match(timeout.limitation, /cannot verify the bot's effective permissions/);
+  assert.match(timeout.limitation, /Role hierarchy/);
+  // setNickname is context-dependent: own nickname needs less.
+  assert.equal(diagnostics[4].confidence, "medium");
+});
+
+test("message and send calls distinguish guild, thread, and DM context", () => {
+  const diagnostics = scanFixture("message-permissions");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM006",
+    "PERM008",
+    "PERM007",
+    "PERM023",
+    "PERM024",
+    "PERM006",
+  ]);
+  assert.match(diagnostics[3].message, /SendMessages$/);
+  assert.match(diagnostics[4].message, /SendMessagesInThreads/);
+});
+
+test("channel, role, overwrite, webhook, and guild management calls", () => {
+  const diagnostics = scanFixture("channel-role-permissions");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM010",
+    "PERM015",
+    "PERM013",
+    "PERM011",
+    "PERM004",
+    "PERM004",
+    "PERM012",
+    "PERM010",
+  ]);
+});
+
+test("voice, event, expression, and thread calls", () => {
+  const diagnostics = scanFixture("voice-event-permissions");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM017",
+    "PERM018",
+    "PERM019",
+    "PERM020",
+    "PERM014",
+    "PERM021",
+    "PERM022",
+  ]);
+  // Argument-sensitive: type: ChannelType.PrivateThread.
+  assert.match(diagnostics[6].message, /CreatePrivateThreads/);
+  assert.equal(diagnostics[6].confidence, "high");
+  // Any-of requirements are stated as such.
+  assert.match(diagnostics[3].message, /one of ManageEvents, CreateEvents/);
+});
+
+test("same-named methods on unrelated objects are never reported", () => {
+  assert.deepEqual(scanFixture("unknown-methods"), []);
+});
+
+test("explicit discord.js type annotations resolve without the package", () => {
+  const diagnostics = scanFixture("annotation-only");
+  assert.deepEqual(ruleIds(diagnostics), ["PERM001", "PERM004"]);
+});
