@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.1 — 2026-12-22
+
+Terminal output redesign: summary line first (with files scanned and
+scan time), each distinct finding as a rounded panel sized to the
+terminal, identical findings grouped with every location listed,
+aligned Evidence/Fix/Note/Confidence labels, colors on a TTY (disabled
+by `--no-color`/`NO_COLOR`, never in pipes or CI), a "Scanning…"
+indicator on a TTY, and shorter evidence/fix/note text.
+
 ## 0.4.0 — 2026-12-22
 
 Week 4 hardening: summary line in text output, package metadata and

@@ -46,7 +46,7 @@ test("reading message.content without MessageContent warns (INTENT003)", () => {
   assert.equal(diagnostics[0].severity, "warning");
   assert.equal(diagnostics[0].confidence, "medium");
   assert.equal(diagnostics[0].location.startLine, 8);
-  assert.match(diagnostics[0].limitation, /mention the app/);
+  assert.match(diagnostics[0].limitation, /mentioning the app/);
 });
 
 test("messageCreate without reading gated fields is not a finding", () => {

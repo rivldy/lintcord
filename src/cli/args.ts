@@ -3,14 +3,14 @@ export class UsageError extends Error {
 }
 
 export type CliAction =
-  | { kind: "scan"; projectPath?: string }
+  | { kind: "scan"; projectPath?: string; color?: boolean }
   | { kind: "help" }
   | { kind: "version" };
 
 export const HELP_TEXT = `lintcord — static analysis for Discord.js projects
 
 Usage:
-  lintcord [--project <path>]
+  lintcord [--project <path>] [--no-color]
   lintcord --help
   lintcord --version
 
@@ -18,6 +18,9 @@ Options:
   --project <path>  Path to a tsconfig.json file, or a directory containing
                     one. Defaults to the nearest tsconfig.json at or above
                     the current directory.
+  --no-color        Disable colored output. Colors are also disabled
+                    automatically when output is not a terminal or the
+                    NO_COLOR environment variable is set.
   -h, --help        Show this help.
   -v, --version     Show the lintcord version.
 
@@ -32,6 +35,7 @@ Exit codes:
 
 export function parseArgs(argv: readonly string[]): CliAction {
   let projectPath: string | undefined;
+  let color: boolean | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] as string;
@@ -59,10 +63,16 @@ export function parseArgs(argv: readonly string[]): CliAction {
       projectPath = value;
       continue;
     }
+    if (arg === "--no-color") {
+      color = false;
+      continue;
+    }
     throw new UsageError(`Unknown argument: ${arg}`);
   }
 
-  return projectPath !== undefined
-    ? { kind: "scan", projectPath }
-    : { kind: "scan" };
+  return {
+    kind: "scan",
+    ...(projectPath !== undefined ? { projectPath } : {}),
+    ...(color !== undefined ? { color } : {}),
+  };
 }

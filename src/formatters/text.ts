@@ -4,42 +4,77 @@ import {
   type DiagnosticSeverity,
 } from "../diagnostics/types.js";
 
+export interface FormatOptions {
+  /** ANSI colors. The CLI enables this only on a TTY without NO_COLOR. */
+  color?: boolean;
+  /** Panel width in columns. Defaults to 88, clamped to 60–100. */
+  width?: number;
+  /** Shown in the summary header when provided. */
+  sourceFileCount?: number;
+  /** Shown in the summary header when provided. */
+  durationMs?: number;
+}
+
 const SEVERITY_SYMBOL: Record<DiagnosticSeverity, string> = {
   error: "✖",
-  warning: "!",
-  info: "i",
+  warning: "⚠",
+  info: "ℹ",
 };
 
+const SEVERITY_COLOR: Record<DiagnosticSeverity, string> = {
+  error: "\u001b[31m",
+  warning: "\u001b[33m",
+  info: "\u001b[36m",
+};
+
+const BOLD = "\u001b[1m";
+const DIM = "\u001b[2m";
+const GREEN = "\u001b[32m";
+const RESET = "\u001b[0m";
+const ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
+
+const LABEL_WIDTH = 11; // "Confidence:" is the longest label.
+
+type Paint = (code: string, text: string) => string;
+
+interface DiagnosticGroup {
+  representative: Diagnostic;
+  locations: Diagnostic[];
+}
+
 /**
- * Human-readable terminal output. Concise, but every finding carries its
- * rule ID, source location, evidence, and confidence so the reader can
- * investigate instead of taking the tool's word for it.
+ * Human-readable terminal output.
+ *
+ * Each distinct finding is a rounded panel: severity-colored border and
+ * title, locations, then aligned Evidence/Fix/Note/Confidence fields.
+ * Identical findings (same rule, message, evidence, fix, note) collapse
+ * into one panel listing every location. A summary header comes first,
+ * so the result is visible before scrolling. Colors only when requested
+ * (TTY), never in pipes or CI logs; panels stay readable without them.
  */
 export function formatDiagnostics(
   diagnostics: readonly Diagnostic[],
+  options: FormatOptions = {},
 ): string {
-  if (diagnostics.length === 0) {
-    return "No findings.\n";
-  }
+  const color = options.color ?? false;
+  const width = Math.min(100, Math.max(60, options.width ?? 88));
+  const paint: Paint = (code, text) =>
+    color ? `${code}${text}${RESET}` : text;
 
-  const blocks = sortDiagnostics(diagnostics).map((diagnostic) => {
-    const lines = [
-      `${SEVERITY_SYMBOL[diagnostic.severity]} [${diagnostic.ruleId}] ${diagnostic.message}`,
-      `  ${diagnostic.location.path}:${diagnostic.location.startLine}:${diagnostic.location.startColumn}` +
-        (diagnostic.trigger !== undefined ? `  ${diagnostic.trigger}` : ""),
-    ];
-    if (diagnostic.evidence !== undefined) {
-      lines.push(`  Evidence: ${diagnostic.evidence}`);
-    }
-    if (diagnostic.remediation !== undefined) {
-      lines.push(`  Fix: ${diagnostic.remediation}`);
-    }
-    if (diagnostic.limitation !== undefined) {
-      lines.push(`  Note: ${diagnostic.limitation}`);
-    }
-    lines.push(`  Confidence: ${diagnostic.confidence}`);
-    return lines.join("\n");
-  });
+  const meta: string[] = [];
+  if (options.sourceFileCount !== undefined) {
+    meta.push(
+      `${options.sourceFileCount} file${options.sourceFileCount === 1 ? "" : "s"} scanned`,
+    );
+  }
+  if (options.durationMs !== undefined) {
+    meta.push(formatDuration(options.durationMs));
+  }
+  const metaText = meta.length > 0 ? paint(DIM, ` · ${meta.join(" · ")}`) : "";
+
+  if (diagnostics.length === 0) {
+    return `${paint(GREEN, "✓")} ${paint(BOLD, "No findings.")}${metaText}\n`;
+  }
 
   const counts = { error: 0, warning: 0, info: 0 };
   for (const diagnostic of diagnostics) {
@@ -47,9 +82,163 @@ export function formatDiagnostics(
   }
   const plural = (count: number, noun: string) =>
     `${count} ${noun}${count === 1 ? "" : "s"}`;
+  const summaryParts: string[] = [];
+  if (counts.error > 0) {
+    summaryParts.push(
+      paint(SEVERITY_COLOR.error, `✖ ${plural(counts.error, "error")}`),
+    );
+  }
+  if (counts.warning > 0) {
+    summaryParts.push(
+      paint(SEVERITY_COLOR.warning, `⚠ ${plural(counts.warning, "warning")}`),
+    );
+  }
+  if (counts.info > 0) {
+    summaryParts.push(
+      paint(SEVERITY_COLOR.info, `ℹ ${plural(counts.info, "info")}`),
+    );
+  }
   const summary =
-    `${plural(diagnostics.length, "finding")} ` +
-    `(${plural(counts.error, "error")}, ${plural(counts.warning, "warning")}, ${plural(counts.info, "info")})`;
+    `${paint(BOLD, plural(diagnostics.length, "finding"))}` +
+    `  ${summaryParts.join("  ")}${metaText}`;
 
-  return `${blocks.join("\n\n")}\n\n${summary}\n`;
+  const groups = groupDiagnostics(sortDiagnostics(diagnostics));
+  const panels = groups.map((group) => formatPanel(group, width, paint));
+
+  return `${summary}\n\n${panels.join("\n\n")}\n`;
+}
+
+function formatDuration(durationMs: number): string {
+  if (durationMs < 1000) {
+    return `${Math.round(durationMs)}ms`;
+  }
+  return `${(durationMs / 1000).toFixed(1)}s`;
+}
+
+function groupDiagnostics(
+  diagnostics: readonly Diagnostic[],
+): DiagnosticGroup[] {
+  const groups = new Map<string, DiagnosticGroup>();
+  for (const diagnostic of diagnostics) {
+    const key = [
+      diagnostic.ruleId,
+      diagnostic.severity,
+      diagnostic.confidence,
+      diagnostic.message,
+      diagnostic.evidence ?? "",
+      diagnostic.remediation ?? "",
+      diagnostic.limitation ?? "",
+    ].join("\u0000");
+    const existing = groups.get(key);
+    if (existing !== undefined) {
+      existing.locations.push(diagnostic);
+    } else {
+      groups.set(key, {
+        representative: diagnostic,
+        locations: [diagnostic],
+      });
+    }
+  }
+  // Errors first, then warnings, then info; stable within a severity.
+  const severityRank: Record<DiagnosticSeverity, number> = {
+    error: 0,
+    warning: 1,
+    info: 2,
+  };
+  return [...groups.values()].sort(
+    (a, b) =>
+      severityRank[a.representative.severity] -
+      severityRank[b.representative.severity],
+  );
+}
+
+function visibleLength(text: string): number {
+  return [...text.replace(ANSI_PATTERN, "")].length;
+}
+
+function formatPanel(
+  group: DiagnosticGroup,
+  width: number,
+  paint: Paint,
+): string {
+  const diagnostic = group.representative;
+  const borderColor = SEVERITY_COLOR[diagnostic.severity];
+  const border = (text: string) => paint(borderColor, text);
+  const innerWidth = width - 4; // "│ " + content + " │"
+
+  const count =
+    group.locations.length > 1 ? ` (×${group.locations.length})` : "";
+  const title =
+    `${SEVERITY_SYMBOL[diagnostic.severity]} [${diagnostic.ruleId}] ` +
+    `${diagnostic.message}${count}`;
+  const titleText = `─ ${paint(BOLD, title)} `;
+  const topFill = Math.max(0, width - 3 - visibleLength(titleText));
+  const lines: string[] = [
+    `${border("╭")}${border("─")}${paint(borderColor, titleText)}${border("─".repeat(topFill))}${border("╮")}`,
+  ];
+
+  const pushLine = (content: string) => {
+    const padding = Math.max(0, innerWidth - visibleLength(content));
+    lines.push(
+      `${border("│")} ${content}${" ".repeat(padding)} ${border("│")}`,
+    );
+  };
+
+  for (const location of group.locations) {
+    const where = `${location.location.path}:${location.location.startLine}:${location.location.startColumn}`;
+    const trigger =
+      location.trigger !== undefined ? `  ${location.trigger}` : "";
+    pushLine(`${paint(DIM, where)}${trigger}`);
+  }
+  pushLine("");
+
+  const fields: [string, string | undefined][] = [
+    ["Evidence:", diagnostic.evidence],
+    ["Fix:", diagnostic.remediation],
+    ["Note:", diagnostic.limitation],
+    ["Confidence:", diagnostic.confidence],
+  ];
+  for (const [label, value] of fields) {
+    if (value === undefined) {
+      continue;
+    }
+    for (const line of wrapField(label, value, innerWidth, paint)) {
+      pushLine(line);
+    }
+  }
+
+  lines.push(`${border("╰")}${border("─".repeat(width - 2))}${border("╯")}`);
+  return lines.join("\n");
+}
+
+function wrapField(
+  label: string,
+  value: string,
+  width: number,
+  paint: Paint,
+): string[] {
+  const indent = " ".repeat(LABEL_WIDTH + 1);
+  const firstPrefix = `${paint(DIM, label.padEnd(LABEL_WIDTH))} `;
+  const words = value.split(/\s+/).filter((word) => word.length > 0);
+  const lines: string[] = [];
+  let current = "";
+  let prefix = firstPrefix;
+  let prefixLength = LABEL_WIDTH + 1;
+
+  for (const word of words) {
+    if (current.length === 0) {
+      current = word;
+    } else if (prefixLength + current.length + 1 + word.length <= width) {
+      current += ` ${word}`;
+    } else {
+      lines.push(prefix + current);
+      prefix = indent;
+      prefixLength = indent.length;
+      current = word;
+    }
+  }
+  if (current.length > 0) {
+    lines.push(prefix + current);
+  }
+  return lines;
 }

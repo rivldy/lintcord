@@ -203,7 +203,7 @@ class IntentAnalyzer {
     const limitations: string[] = [];
     if (privileged) {
       limitations.push(
-        "This is a privileged intent: also enable it in the Discord Developer Portal. lintcord cannot verify that setting from source code.",
+        "Privileged intent: also enable it in the Discord Developer Portal (not verifiable from source).",
       );
     }
     if (requirement.caveat !== undefined) {
@@ -284,7 +284,7 @@ class IntentAnalyzer {
       remediation:
         "Include GatewayIntentBits.MessageContent in this Client's intents option, and enable the privileged intent in the Discord Developer Portal.",
       limitation:
-        "Content is still delivered without the intent for messages the app sent, DMs with the app, and messages that mention the app. If this handler only relies on one of those exceptions, this warning does not apply. lintcord cannot verify the Developer Portal setting from source code.",
+        "Exceptions: the app's own messages, DMs with the app, and messages mentioning the app still carry content. The Developer Portal setting is not verifiable from source.",
     });
   }
 

@@ -9,7 +9,7 @@ export {
   type DiagnosticSeverity,
   type SourceLocation,
 } from "./diagnostics/types.js";
-export { formatDiagnostics } from "./formatters/text.js";
+export { formatDiagnostics, type FormatOptions } from "./formatters/text.js";
 export {
   loadProject,
   ProjectLoadError,

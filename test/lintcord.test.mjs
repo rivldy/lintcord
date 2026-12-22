@@ -133,8 +133,8 @@ test("diagnostics sort deterministically and format with evidence", () => {
   const output = formatDiagnostics([later]);
   assert.match(output, /✖ \[INTENT001\] Missing Gateway intent: GuildMembers/);
   assert.match(output, /src\/events\/welcome\.ts:8:1 {2}Events\.GuildMemberAdd/);
-  assert.match(output, /Confidence: high/);
-  assert.equal(formatDiagnostics([]), "No findings.\n");
+  assert.match(output, /Confidence: +high/);
+  assert.equal(formatDiagnostics([]), "✓ No findings.\n");
 });
 
 test("only error-severity findings fail the scan by default", () => {
@@ -175,7 +175,7 @@ test("CLI --help and --version exit 0", () => {
 test("CLI scans the current project and exits 0 with no findings", () => {
   const result = runCli([], basicBot);
   assert.equal(result.status, 0);
-  assert.equal(result.stdout, "No findings.\n");
+  assert.match(result.stdout, /^✓ No findings\. · \d+ files? scanned · [\d.]+m?s\n$/);
 });
 
 test("CLI usage errors exit 2", () => {
@@ -200,4 +200,48 @@ test("CLI fails clearly with exit 2 on unparseable project files", () => {
   assert.equal(result.status, 2);
   assert.match(result.stderr, /could not be parsed/);
   assert.match(result.stderr, /src\/index\.ts/);
+});
+
+test("formatter groups identical findings and wraps prose", () => {
+  const finding = (line) => ({
+    ruleId: "PERM023",
+    category: "permission",
+    severity: "warning",
+    confidence: "high",
+    message: "Required bot permission: SendMessages",
+    location: {
+      path: "src/commands/ping.ts",
+      startLine: line,
+      startColumn: 3,
+      endLine: line,
+      endColumn: 20,
+    },
+    trigger: "TextChannel.send(...)",
+    evidence:
+      "TextChannel.send requires the SendMessages permission in the channel where the message is sent.",
+    remediation: "Grant PermissionFlagsBits.SendMessages to the bot's role.",
+    limitation:
+      "This is a code-level requirement only: lintcord cannot verify the bot's effective permissions in a live guild.",
+  });
+  const output = formatDiagnostics([finding(10), finding(20), finding(30)], {
+    width: 72,
+  });
+  // Summary first, one grouped block, every location listed.
+  assert.match(output, /^3 findings {2}⚠ 3 warnings\n/);
+  assert.equal(output.match(/\[PERM023\]/g).length, 1);
+  assert.match(output, /\(×3\)/);
+  for (const line of [10, 20, 30]) {
+    assert.match(output, new RegExp(`src/commands/ping\\.ts:${line}:3`));
+  }
+  // Prose wraps within the requested width with aligned labels.
+  for (const line of output.split("\n")) {
+    assert.ok(line.length <= 72, `line too long: ${line}`);
+  }
+  assert.match(output, /│ Evidence: {3}TextChannel\.send/);
+  assert.match(output, /╭── ⚠ \[PERM023\]/);
+  assert.match(output, /╰─+╯/);
+  // No ANSI colors unless requested.
+  assert.ok(!output.includes("\u001b["));
+  const colored = formatDiagnostics([finding(10)], { color: true });
+  assert.ok(colored.includes("\u001b[33m"));
 });
