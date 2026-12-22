@@ -1,12 +1,13 @@
 # Changelog
 
-## Unreleased
+## 0.4.4 — 2026-12-22
 
 Retired the completed roadmap document and replaced it with
 `SKILLS.md`, an agent skill for running Lintcord, interpreting intent
 and permission findings, applying least-privilege fixes, and reporting
 manual Developer Portal / live-guild checks honestly. `AGENTS.md`,
-README, and source comments now point at `SKILLS.md`.
+README, and source comments now point at `SKILLS.md`, which is
+also included in the published npm tarball.
 
 ## 0.4.3 — 2026-12-22
 
