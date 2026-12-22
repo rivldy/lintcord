@@ -5,9 +5,9 @@ whether statically visible code appears to use Gateway events or Discord
 operations without the corresponding configured intents or permissions,
 and explains each finding with a source location and evidence.
 
-> **Status: pre-release.** Project discovery, TypeScript program
-> loading, the diagnostic model, the CLI, the Gateway intent rules, and
-> the permission call-site rules are in place (see `PLANS.md` for the
+> **Status: MVP.** Project discovery, TypeScript program loading, the
+> diagnostic model, the CLI, the Gateway intent rules, and the
+> permission call-site rules are in place (see `PLANS.md` for the
 > roadmap and `AGENTS.md` for the accuracy rules every rule must
 > satisfy).
 
@@ -36,12 +36,32 @@ and explains each finding with a source location and evidence.
 
 ## Usage
 
-Once published, the intended interface is:
+Run it in your bot project — no token, no Discord connection:
 
 ```sh
 npx lintcord
 npx lintcord --project ./tsconfig.json
 npx lintcord --help
+```
+
+Or install it as a dev dependency (`pnpm add -D lintcord`) and run
+`pnpm exec lintcord`, including in CI.
+
+Example output:
+
+```text
+✖ [INTENT001] Missing Gateway intent: GuildMembers
+  src/index.ts:5:1  guildMemberAdd
+  Evidence: Discord only delivers the guildMemberAdd event to apps that
+  identify with the GuildMembers intent, and this Client's statically
+  visible intents do not include it. Reference: ...
+  Fix: Include GatewayIntentBits.GuildMembers in this Client's intents
+  option.
+  Note: This is a privileged intent: also enable it in the Discord
+  Developer Portal. lintcord cannot verify that setting from source code.
+  Confidence: high
+
+1 finding (1 error, 0 warnings, 0 infos)
 ```
 
 `--project` accepts a `tsconfig.json` path or a directory containing one.
@@ -101,6 +121,21 @@ live guild: effective permissions also depend on the bot's roles,
 channel overwrites, and role hierarchy, which lintcord cannot inspect
 and every finding says so.
 
+## Limitations
+
+- Static analysis only sees statically visible code. Dynamic intent
+  configuration, dynamically named events, and unresolved receivers are
+  reported as unknown (or not at all), never as definite failures.
+- Lintcord cannot inspect Developer Portal privileged-intent settings,
+  live guild permissions, channel overwrites, or role hierarchy. A
+  finding is a code-level requirement, not proof about a live guild,
+  and not proof of the cause of a Discord API `50013` error.
+- JavaScript projects are analyzed when the project's `tsconfig.json`
+  includes the JavaScript files with `allowJs`. Arbitrary unconfigured
+  JavaScript is not claimed to be fully analyzed.
+- Only Discord.js v14 is supported. Other majors are unsupported until
+  they have dedicated compatibility tests.
+
 ## Development
 
 ```sh
@@ -108,8 +143,12 @@ pnpm install
 pnpm run build
 pnpm run typecheck
 pnpm test
+pnpm run smoke
 node dist/cli/main.js --project test/fixtures/basic-bot
 ```
 
 Tests use the Node.js built-in test runner against fixture projects in
-`test/fixtures/`.
+`test/fixtures/`. The smoke test packs the package, installs the tarball
+into a clean sample-bot project, and runs the installed binary against
+it (it needs network access for the install step, like a first
+`npx lintcord` run).
