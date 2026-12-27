@@ -5,6 +5,16 @@ whether statically visible code appears to use Gateway events or Discord
 operations without the corresponding configured intents or permissions,
 and explains each finding with a source location and evidence.
 
+Intent and permission calculators ask you to tick the boxes
+yourself — which means you already need to know the answer. Lintcord
+reads it from your code instead. Point it at a Discord.js project and
+it statically traces the Gateway events you listen to and the Discord
+operations you call, then reports the intents and bot permissions that
+code requires, each finding pinned to the source line that caused it.
+No token, no login, no running your bot: just your source, checked
+locally before a missing intent silently drops your events or a
+missing permission surfaces as a `50013` in production.
+
 > **Status: MVP.** Project discovery, TypeScript program loading, the
 > diagnostic model, the CLI, the Gateway intent rules, and the
 > permission call-site rules are in place. See [`SKILLS.md`](SKILLS.md)

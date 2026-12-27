@@ -8,6 +8,9 @@ and permission findings, applying least-privilege fixes, and reporting
 manual Developer Portal / live-guild checks honestly. `AGENTS.md`,
 README, and source comments now point at `SKILLS.md`, which is
 also included in the published npm tarball.
+The README now opens with the positioning against manual intent
+and permission calculators: they require knowing the answer up
+front, Lintcord derives it from your source.
 
 ## 0.4.3 — 2026-12-22
 
