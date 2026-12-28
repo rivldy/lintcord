@@ -21,8 +21,11 @@ executes the target bot, and never modifies the scanned project.
    Other Discord.js majors are unsupported until they have dedicated
    compatibility tests.
 2. Find the project's `tsconfig.json`. Lintcord respects that
-   configuration instead of guessing one. JavaScript files are analyzed
-   only when the tsconfig includes them with `allowJs`.
+   configuration instead of guessing one, and follows project
+   `references` so solution-style configs scan their referenced
+   projects. JavaScript files are analyzed only when the tsconfig
+   includes them with `allowJs`. A configuration that includes no
+   analyzable files is an exit-2 setup error, never a clean scan.
 3. Do not ask for or use a Discord token. A token is never required for
    this audit, and source code must not be uploaded anywhere to run it.
 
@@ -69,7 +72,11 @@ source location listed.
   configuration named by the evidence, not every client in the project.
 - `INTENT000` means part of the intents configuration is dynamic or
   unresolved. Inspect it manually; do not report a definite missing
-  intent from dynamic code.
+  intent from dynamic code. Client subclasses are resolved through
+  their constructor's `super(...)` call, and statically visible
+  `intents.push` / `bits.add` / `client.options.intents.add` mutations
+  are followed; reassigned clients/intents and unresolvable spreads
+  after `intents` are unknown, never definite errors.
 - `messageCreate` alone does not require `MessageContent`. That
   privileged intent is reported only when gated fields such as
   `content`, `embeds`, `attachments`, `components`, or `poll` are read.

@@ -59,19 +59,29 @@ export interface Diagnostic {
  * The same project must always produce byte-identical output ordering.
  */
 export function compareDiagnostics(a: Diagnostic, b: Diagnostic): number {
-  if (a.location.path !== b.location.path) {
-    return a.location.path < b.location.path ? -1 : 1;
-  }
-  if (a.location.startLine !== b.location.startLine) {
-    return a.location.startLine - b.location.startLine;
-  }
-  if (a.location.startColumn !== b.location.startColumn) {
-    return a.location.startColumn - b.location.startColumn;
-  }
-  if (a.ruleId !== b.ruleId) {
-    return a.ruleId < b.ruleId ? -1 : 1;
-  }
-  return 0;
+  const text = (left: string, right: string): number =>
+    left === right ? 0 : left < right ? -1 : 1;
+  const severityRank: Record<DiagnosticSeverity, number> = {
+    error: 0,
+    warning: 1,
+    info: 2,
+  };
+  return (
+    text(a.location.path, b.location.path) ||
+    a.location.startLine - b.location.startLine ||
+    a.location.startColumn - b.location.startColumn ||
+    a.location.endLine - b.location.endLine ||
+    a.location.endColumn - b.location.endColumn ||
+    severityRank[a.severity] - severityRank[b.severity] ||
+    text(a.ruleId, b.ruleId) ||
+    text(a.category, b.category) ||
+    text(a.confidence, b.confidence) ||
+    text(a.trigger ?? "", b.trigger ?? "") ||
+    text(a.message, b.message) ||
+    text(a.evidence ?? "", b.evidence ?? "") ||
+    text(a.remediation ?? "", b.remediation ?? "") ||
+    text(a.limitation ?? "", b.limitation ?? "")
+  );
 }
 
 export function sortDiagnostics(

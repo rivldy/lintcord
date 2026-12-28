@@ -101,3 +101,32 @@ test("catalogue rules fire per intent; intent-free events never do", () => {
     diagnostics.every((diagnostic) => diagnostic.severity === "error"),
   );
 });
+
+test("subclass, spread, getter, mutation, and reassign intent configs", () => {
+  const diagnostics = scanFixture("intent-config-variants");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "INTENT001", // subclass of subclass missing GuildMembers
+    "INTENT000", // unresolvable spread after intents: unknown
+    "INTENT001", // IntentsBitField.remove applied
+    "INTENT000", // reassigned client: ambiguous
+    "INTENT000", // reassigned intents: ambiguous
+    "INTENT000", // dynamic intents
+  ]);
+  assert.ok(
+    diagnostics
+      .filter((diagnostic) => diagnostic.ruleId === "INTENT000")
+      .every((diagnostic) => diagnostic.severity === "info"),
+  );
+});
+
+test("message content aliases, destructuring, methods, and shadows", () => {
+  const diagnostics = scanFixture("message-content-variants");
+  // Alias, destructured parameter, object method, this.method.
+  // Shadowed locals/for-of/catch and plain writes produce nothing.
+  assert.deepEqual(ruleIds(diagnostics), [
+    "INTENT003",
+    "INTENT003",
+    "INTENT003",
+    "INTENT003",
+  ]);
+});

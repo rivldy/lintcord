@@ -77,11 +77,23 @@ const PROPERTY_CLASSES: Readonly<Record<string, string>> = {
   "Guild.invites": "GuildInviteManager",
   "Guild.autoModerationRules": "AutoModerationRuleManager",
   "Guild.voiceStates": "VoiceStateManager",
-  "TextChannel.messages": "MessageManager",
-  "NewsChannel.messages": "MessageManager",
-  "ThreadChannel.messages": "MessageManager",
-  "PublicThreadChannel.messages": "MessageManager",
-  "PrivateThreadChannel.messages": "MessageManager",
+  "Guild.soundboardSounds": "GuildSoundboardSoundManager",
+  "Guild.stageInstances": "StageInstanceManager",
+  "TextChannel.messages": "GuildMessageManager",
+  "NewsChannel.messages": "GuildMessageManager",
+  "VoiceChannel.messages": "GuildMessageManager",
+  "StageChannel.messages": "GuildMessageManager",
+  "ThreadChannel.messages": "GuildMessageManager",
+  "PublicThreadChannel.messages": "GuildMessageManager",
+  "PrivateThreadChannel.messages": "GuildMessageManager",
+  "DMChannel.messages": "DMMessageManager",
+  "PartialDMChannel.messages": "DMMessageManager",
+  "PartialGroupDMChannel.messages": "PartialGroupDMMessageManager",
+  "Message.channel": "TextBasedChannel",
+  "PartialMessage.channel": "TextBasedChannel",
+  "Message.reactions": "ReactionManager",
+  "MessageReaction.users": "ReactionUserManager",
+  "StageChannel.stageInstance": "StageInstance",
   "TextChannel.threads": "GuildTextThreadManager",
   "NewsChannel.threads": "GuildTextThreadManager",
   "ForumChannel.threads": "GuildForumThreadManager",
@@ -115,7 +127,17 @@ const MANAGER_ELEMENT_CLASSES: Readonly<Record<string, string>> = {
   GuildScheduledEventManager: "GuildScheduledEvent",
   GuildBanManager: "GuildBan",
   MessageManager: "Message",
+  GuildMessageManager: "Message",
+  DMMessageManager: "Message",
   AutoModerationRuleManager: "AutoModerationRule",
+  GuildSoundboardSoundManager: "GuildSoundboardSound",
+  StageInstanceManager: "StageInstance",
+  ReactionManager: "MessageReaction",
+  ReactionUserManager: "User",
+  GuildInviteManager: "Invite",
+  ThreadManager: "ThreadChannel",
+  GuildTextThreadManager: "ThreadChannel",
+  GuildForumThreadManager: "ThreadChannel",
 };
 
 type PayloadFieldState = "present" | "absent" | "unknown";
@@ -241,15 +263,41 @@ class PermissionAnalyzer {
 
   #checkCall(call: ts.CallExpression): void {
     const callee = call.expression;
-    if (!ts.isPropertyAccessExpression(callee)) {
+    if (
+      !ts.isPropertyAccessExpression(callee) &&
+      !ts.isElementAccessExpression(callee)
+    ) {
       return;
     }
-    const method = callee.name.text;
-    if (!KNOWN_METHODS.has(method)) {
+    const method = this.#memberName(callee);
+    if (method === undefined || !KNOWN_METHODS.has(method)) {
       return;
     }
     const receiverClasses = this.#receiverClasses(callee.expression, new Set());
     if (receiverClasses.size === 0) {
+      return;
+    }
+    // DM message operations need no guild permission and never imply
+    // ViewChannel.
+    if (
+      [...receiverClasses].every(
+        (name) =>
+          name === "DMMessageManager" ||
+          name === "PartialGroupDMMessageManager",
+      )
+    ) {
+      return;
+    }
+    if (
+      method === "edit" &&
+      (receiverClasses.has("GuildMember") ||
+        receiverClasses.has("PartialGuildMember"))
+    ) {
+      this.#checkMemberEdit(call, call.arguments[0]);
+      return;
+    }
+    if (method === "edit" && receiverClasses.has("GuildMemberManager")) {
+      this.#checkMemberEdit(call, call.arguments[1]);
       return;
     }
 
@@ -306,6 +354,191 @@ class PermissionAnalyzer {
         this.#diagnostic(call, matchedClass, method, entry),
       );
     }
+  }
+
+  #memberName(
+    expression: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+  ): string | undefined {
+    if (ts.isPropertyAccessExpression(expression)) {
+      return expression.name.text;
+    }
+    const argument = this.#unwrap(expression.argumentExpression);
+    return ts.isStringLiteral(argument) ||
+      ts.isNoSubstitutionTemplateLiteral(argument)
+      ? argument.text
+      : undefined;
+  }
+
+  /**
+   * GuildMember.edit is argument-sensitive: each option field maps to
+   * a different permission. Only statically visible fields are
+   * reported; a dynamic options object stays unknown.
+   */
+  #checkMemberEdit(
+    call: ts.CallExpression,
+    optionsArgument: ts.Expression | undefined,
+  ): void {
+    if (optionsArgument === undefined) {
+      return;
+    }
+    const fields = this.#objectFieldNames(optionsArgument, new Set());
+    if (fields === undefined) {
+      return;
+    }
+    const fieldPermissions: Record<
+      string,
+      { ruleId: string; permission: string; confidence: "high" | "medium"; caveat: string }
+    > = {
+      nick: {
+        ruleId: "PERM005",
+        permission: "ManageNicknames",
+        confidence: "medium",
+        caveat:
+          "Changing the bot's own nickname only needs ChangeNickname; changing another member's nickname needs ManageNicknames and is subject to role hierarchy.",
+      },
+      communicationDisabledUntil: {
+        ruleId: "PERM001",
+        permission: "ModerateMembers",
+        confidence: "high",
+        caveat:
+          "Role hierarchy also applies: the bot can only act on members whose highest role is below the bot's highest role.",
+      },
+      roles: {
+        ruleId: "PERM004",
+        permission: "ManageRoles",
+        confidence: "high",
+        caveat:
+          "Role hierarchy also applies: the bot can only grant or edit roles below its own highest role, and only grant permissions it has itself.",
+      },
+      channel: {
+        ruleId: "PERM019",
+        permission: "MoveMembers",
+        confidence: "high",
+        caveat:
+          "Moving a member between voice channels needs MoveMembers in both channels.",
+      },
+      mute: {
+        ruleId: "PERM017",
+        permission: "MuteMembers",
+        confidence: "high",
+        caveat: "Server-muting a member needs MuteMembers.",
+      },
+      deaf: {
+        ruleId: "PERM018",
+        permission: "DeafenMembers",
+        confidence: "high",
+        caveat: "Server-deafening a member needs DeafenMembers.",
+      },
+    };
+    for (const field of fields) {
+      const entry = fieldPermissions[field];
+      if (entry === undefined) {
+        continue;
+      }
+      this.#diagnostics.push(
+        this.#diagnostic(call, "GuildMember", "edit", {
+          ruleId: entry.ruleId,
+          receiverClasses: ["GuildMember"],
+          method: "edit",
+          requiredAnyOf: [entry.permission],
+          confidence: entry.confidence,
+          caveat: entry.caveat,
+        }),
+      );
+    }
+  }
+
+  /** Statically visible field names of an options object, if any. */
+  #objectFieldNames(
+    expression: ts.Expression,
+    visited: Set<string>,
+  ): Set<string> | undefined {
+    const unwrapped = this.#unwrap(expression);
+    if (ts.isObjectLiteralExpression(unwrapped)) {
+      const fields = new Set<string>();
+      for (const property of unwrapped.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          const spread = this.#objectFieldNames(property.expression, visited);
+          if (spread !== undefined) {
+            for (const field of spread) {
+              fields.add(field);
+            }
+          }
+          continue;
+        }
+        const name = this.#propertyName(property.name);
+        if (name !== undefined) {
+          fields.add(name);
+        }
+      }
+      return fields;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined
+      ) {
+        const key = this.#nodeKey(declaration);
+        if (!visited.has(key)) {
+          visited.add(key);
+          return this.#objectFieldNames(declaration.initializer, visited);
+        }
+      }
+    }
+    return undefined;
+  }
+
+  /** Statically visible property value expression of an options object. */
+  #objectFieldValue(
+    expression: ts.Expression | undefined,
+    field: string,
+    visited: Set<string>,
+  ): ts.Expression | undefined {
+    if (expression === undefined) {
+      return undefined;
+    }
+    const unwrapped = this.#unwrap(expression);
+    if (ts.isObjectLiteralExpression(unwrapped)) {
+      let value: ts.Expression | undefined;
+      for (const property of unwrapped.properties) {
+        if (ts.isSpreadAssignment(property)) {
+          const spread = this.#objectFieldValue(
+            property.expression,
+            field,
+            visited,
+          );
+          if (spread !== undefined) {
+            value = spread;
+          }
+          continue;
+        }
+        if (this.#propertyName(property.name) === field) {
+          if (ts.isPropertyAssignment(property)) {
+            value = property.initializer;
+          } else if (ts.isShorthandPropertyAssignment(property)) {
+            value = property.name;
+          }
+        }
+      }
+      return value;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined
+      ) {
+        const key = this.#nodeKey(declaration);
+        if (!visited.has(key)) {
+          visited.add(key);
+          return this.#objectFieldValue(declaration.initializer, field, visited);
+        }
+      }
+    }
+    return undefined;
   }
 
   #checkSend(call: ts.CallExpression, receiverClasses: Set<string>): void {
@@ -602,9 +835,23 @@ class PermissionAnalyzer {
         ts.isPropertyDeclaration(declaration) ||
         ts.isPropertyAssignment(declaration)
       ) {
-        return declaration.initializer === undefined
-          ? unknownPayloadFields()
-          : this.#payloadFields(declaration.initializer, context, visited);
+        if (declaration.initializer === undefined) {
+          return unknownPayloadFields();
+        }
+        let fields = this.#payloadFields(
+          declaration.initializer,
+          context,
+          visited,
+        );
+        if (ts.isVariableDeclaration(declaration)) {
+          fields = this.#applyPayloadMutations(
+            declaration,
+            fields,
+            context,
+            visited,
+          );
+        }
+        return fields;
       }
       if (ts.isGetAccessorDeclaration(declaration)) {
         return this.#payloadFieldsFromFunctionBody(
@@ -661,6 +908,68 @@ class PermissionAnalyzer {
     } finally {
       visited.delete(key);
     }
+  }
+
+  /**
+   * Apply `payload.embeds = [...]` mutations and `payload = {...}`
+   * reassignments found in the declaration's file, in source order.
+   * A reassignment replaces the initializer's fields, so a payload
+   * reassigned without embeds does not report EmbedLinks.
+   */
+  #applyPayloadMutations(
+    declaration: ts.VariableDeclaration,
+    initial: PayloadFields,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): PayloadFields {
+    interface Mutation {
+      pos: number;
+      apply: (fields: PayloadFields) => PayloadFields;
+    }
+    const mutations: Mutation[] = [];
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      ) {
+        if (
+          ts.isIdentifier(node.left) &&
+          this.#resolveDeclaration(node.left) === declaration
+        ) {
+          const right = node.right;
+          mutations.push({
+            pos: node.pos,
+            apply: () => this.#payloadFields(right, context, visited),
+          });
+        } else if (
+          (ts.isPropertyAccessExpression(node.left) ||
+            ts.isElementAccessExpression(node.left)) &&
+          ts.isIdentifier(this.#unwrap(node.left.expression)) &&
+          this.#resolveDeclaration(
+            this.#unwrap(node.left.expression) as ts.Identifier,
+          ) === declaration
+        ) {
+          const field = this.#memberName(node.left);
+          const right = node.right;
+          if (field === "embeds" || field === "files") {
+            mutations.push({
+              pos: node.pos,
+              apply: (fields) => ({
+                ...fields,
+                [field]: this.#payloadFieldValueState(right, context, visited),
+              }),
+            });
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(declaration.getSourceFile());
+    let fields = initial;
+    for (const mutation of mutations.sort((a, b) => a.pos - b.pos)) {
+      fields = mutation.apply(fields);
+    }
+    return fields;
   }
 
   #payloadFieldsFromCallable(
@@ -875,9 +1184,12 @@ class PermissionAnalyzer {
   }
 
   #resolvePropertyDeclaration(
-    expression: ts.PropertyAccessExpression,
+    expression: ts.PropertyAccessExpression | ts.ElementAccessExpression,
   ): ts.Declaration | undefined {
-    const symbol = this.#checker.getSymbolAtLocation(expression.name);
+    const nameNode = ts.isPropertyAccessExpression(expression)
+      ? expression.name
+      : expression.argumentExpression;
+    const symbol = this.#checker.getSymbolAtLocation(nameNode);
     const declaration = symbol?.declarations?.find(
       (candidate) =>
         !candidate.getSourceFile().fileName.includes("node_modules"),
@@ -885,21 +1197,40 @@ class PermissionAnalyzer {
     if (declaration !== undefined) {
       return declaration;
     }
+    const memberName = this.#memberName(expression);
+    if (memberName === undefined) {
+      return undefined;
+    }
     const owner = this.#unwrap(expression.expression);
+    if (owner.kind === ts.SyntaxKind.ThisKeyword) {
+      let current: ts.Node | undefined = expression.parent;
+      while (current !== undefined) {
+        if (ts.isClassDeclaration(current) || ts.isClassExpression(current)) {
+          return current.members.find(
+            (member) => this.#propertyName(member.name) === memberName,
+          );
+        }
+        current = current.parent;
+      }
+      return undefined;
+    }
     if (ts.isObjectLiteralExpression(owner)) {
       return owner.properties.find(
-        (property) =>
-          this.#propertyName(property.name) === expression.name.text,
+        (property) => this.#propertyName(property.name) === memberName,
       );
     }
-    if (ts.isIdentifier(owner) || ts.isPropertyAccessExpression(owner)) {
+    if (
+      ts.isIdentifier(owner) ||
+      ts.isPropertyAccessExpression(owner) ||
+      ts.isElementAccessExpression(owner)
+    ) {
       const ownerDeclaration = ts.isIdentifier(owner)
         ? this.#resolveDeclaration(owner)
         : this.#resolvePropertyDeclaration(owner);
       if (ownerDeclaration !== undefined) {
         return this.#findPropertyDeclaration(
           ownerDeclaration,
-          expression.name.text,
+          memberName,
           new Set(),
         );
       }
@@ -1000,26 +1331,63 @@ class PermissionAnalyzer {
             "Channel permission overwrites can change the bot's effective permission in a specific channel.",
         }),
       );
+      // The starter message payload is argument-sensitive too.
+      const message = this.#objectFieldValue(
+        call.arguments[0],
+        "message",
+        new Set(),
+      );
+      if (message !== undefined) {
+        const present = this.#payloadFields(message, new Map(), new Set());
+        if (present.embeds === "present") {
+          this.#diagnostics.push(
+            this.#diagnostic(call, "GuildForumThreadManager", "create", {
+              ruleId: "PERM028",
+              receiverClasses: ["GuildForumThreadManager"],
+              method: "create",
+              requiredAnyOf: ["EmbedLinks"],
+              confidence: "medium",
+              caveat:
+                "Sending embeds in a guild channel needs EmbedLinks. Channel permission overwrites can also change the effective permission.",
+            }),
+          );
+        }
+        if (present.files === "present") {
+          this.#diagnostics.push(
+            this.#diagnostic(call, "GuildForumThreadManager", "create", {
+              ruleId: "PERM029",
+              receiverClasses: ["GuildForumThreadManager"],
+              method: "create",
+              requiredAnyOf: ["AttachFiles"],
+              confidence: "medium",
+              caveat:
+                "Attaching files in a guild channel needs AttachFiles. Channel permission overwrites can also change the effective permission.",
+            }),
+          );
+        }
+      }
       return;
     }
     const options = call.arguments[0];
     let permission: string | undefined;
-    if (options !== undefined && ts.isObjectLiteralExpression(this.#unwrap(options))) {
-      for (const property of (this.#unwrap(options) as ts.ObjectLiteralExpression).properties) {
-        if (
-          ts.isPropertyAssignment(property) &&
-          property.name.getText() === "type"
-        ) {
-          const text = property.initializer.getText();
-          if (text.includes("PrivateThread")) {
-            permission = "CreatePrivateThreads";
-          } else if (
-            text.includes("PublicThread") ||
-            text.includes("AnnouncementThread")
-          ) {
-            permission = "CreatePublicThreads";
-          }
-        }
+    const typeValue = this.#objectFieldValue(options, "type", new Set());
+    if (typeValue !== undefined) {
+      const unwrapped = this.#unwrap(typeValue);
+      const text = unwrapped.getText();
+      const numeric = ts.isNumericLiteral(unwrapped)
+        ? Number(unwrapped.text.replace(/_/g, ""))
+        : undefined;
+      // ChannelType: AnnouncementThread = 10, PublicThread = 11,
+      // PrivateThread = 12.
+      if (text.includes("PrivateThread") || numeric === 12) {
+        permission = "CreatePrivateThreads";
+      } else if (
+        text.includes("PublicThread") ||
+        text.includes("AnnouncementThread") ||
+        numeric === 11 ||
+        numeric === 10
+      ) {
+        permission = "CreatePublicThreads";
       }
     } else if (options === undefined) {
       permission = "CreatePublicThreads";
@@ -1164,26 +1532,54 @@ class PermissionAnalyzer {
       return new Set();
     }
 
-    if (ts.isPropertyAccessExpression(unwrapped)) {
+    if (
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
+      // Annotated property declaration: `private channel: TextChannel`
+      // accessed as this.channel (annotation-only projects).
+      const declaration = this.#resolvePropertyDeclaration(unwrapped);
+      if (declaration !== undefined) {
+        const annotated = this.#classesFromAnnotation(declaration);
+        if (annotated.size > 0) {
+          return annotated;
+        }
+      }
+      const memberName = this.#memberName(unwrapped);
+      if (memberName === undefined) {
+        return new Set();
+      }
       const ownerClasses = this.#receiverClasses(
         unwrapped.expression,
         visited,
       );
-      return this.#mapPropertyClasses(ownerClasses, unwrapped.name.text);
+      return this.#mapPropertyClasses(ownerClasses, memberName);
     }
 
     if (ts.isCallExpression(unwrapped)) {
+      // Annotated return type: `function getChannel(): TextChannel`.
+      const callable = this.#resolveCallable(unwrapped.expression, visited);
+      if (callable !== undefined && callable.type !== undefined) {
+        const annotated = this.#classesFromTypeNode(callable.type);
+        if (annotated.size > 0) {
+          return annotated;
+        }
+      }
       const callee = unwrapped.expression;
-      if (ts.isPropertyAccessExpression(callee)) {
+      if (
+        ts.isPropertyAccessExpression(callee) ||
+        ts.isElementAccessExpression(callee)
+      ) {
         // guild.members.cache.get(id) / guild.members.fetch(id)
-        if (callee.name.text === "get" || callee.name.text === "fetch") {
+        if (this.#memberName(callee) === "get" || this.#memberName(callee) === "fetch") {
           let ownerClasses = this.#receiverClasses(
             callee.expression,
             visited,
           );
           if (
-            ts.isPropertyAccessExpression(callee.expression) &&
-            callee.expression.name.text === "cache"
+            (ts.isPropertyAccessExpression(callee.expression) ||
+              ts.isElementAccessExpression(callee.expression)) &&
+            this.#memberName(callee.expression) === "cache"
           ) {
             ownerClasses = this.#receiverClasses(
               callee.expression.expression,
@@ -1255,21 +1651,33 @@ class PermissionAnalyzer {
    * resolve the class itself.
    */
   #classesFromAnnotation(declaration: ts.Declaration): Set<string> {
-    const classes = new Set<string>();
     const typeNode =
       (ts.isParameter(declaration) ||
         ts.isVariableDeclaration(declaration) ||
-        ts.isPropertyDeclaration(declaration)) &&
+        ts.isPropertyDeclaration(declaration) ||
+        ts.isPropertyAssignment(declaration)) &&
+      "type" in declaration &&
       declaration.type !== undefined
-        ? declaration.type
+        ? (declaration.type as ts.TypeNode)
         : undefined;
     if (typeNode === undefined) {
-      return classes;
+      return new Set();
     }
+    return this.#classesFromTypeNode(typeNode);
+  }
+
+  #classesFromTypeNode(typeNode: ts.TypeNode): Set<string> {
+    const classes = new Set<string>();
     const visitType = (node: ts.TypeNode): void => {
       if (ts.isTypeReferenceNode(node)) {
         const name = node.typeName;
         if (ts.isIdentifier(name)) {
+          if (name.text === "Promise" && node.typeArguments !== undefined) {
+            for (const argument of node.typeArguments) {
+              visitType(argument);
+            }
+            return;
+          }
           const imported = this.#discordImportName(name);
           if (imported !== undefined && imported !== "namespace") {
             classes.add(imported);
