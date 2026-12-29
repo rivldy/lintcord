@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -244,4 +251,206 @@ test("formatter groups identical findings and wraps prose", () => {
   assert.ok(!output.includes("\u001b["));
   const colored = formatDiagnostics([finding(10)], { color: true });
   assert.ok(colored.includes("\u001b[33m"));
+});
+
+function tempProject(files) {
+  const dir = mkdtempSync(path.join(tmpdir(), "lintcord-project-"));
+  for (const [name, content] of Object.entries(files)) {
+    const full = path.join(dir, name);
+    mkdirSync(path.dirname(full), { recursive: true });
+    writeFileSync(full, content);
+  }
+  return dir;
+}
+
+const TSCONFIG = JSON.stringify({
+  compilerOptions: {
+    module: "NodeNext",
+    moduleResolution: "NodeNext",
+    skipLibCheck: true,
+    strict: true,
+    target: "ES2022",
+  },
+  include: ["src"],
+});
+
+test("parseArgs rejects an empty --project value", () => {
+  assert.throws(() => parseArgs(["--project", ""]), UsageError);
+});
+
+test("CLI exits 2 for --project package.json and empty path", () => {
+  const dir = tempProject({
+    "package.json": "{}",
+    "tsconfig.json": TSCONFIG,
+    "src/index.ts": "export {};\n",
+  });
+  try {
+    const byPackage = runCli(["--project", path.join(dir, "package.json")]);
+    assert.equal(byPackage.status, 2);
+    assert.match(byPackage.stderr, /must point to a tsconfig/);
+    const empty = runCli(["--project", ""]);
+    assert.equal(empty.status, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("zero analyzable files after filtering exits 2, never false-clean", () => {
+  const cases = [
+    // files points at a missing file
+    {
+      "tsconfig.json": JSON.stringify({ files: ["src/missing.ts"] }),
+    },
+    // include only declaration files
+    {
+      "tsconfig.json": JSON.stringify({ include: ["src"] }),
+      "src/types.d.ts": "declare const x: number;\n",
+    },
+    // include only node_modules
+    {
+      "tsconfig.json": JSON.stringify({ include: ["node_modules"] }),
+      "node_modules/dep/index.ts": "export {};\n",
+    },
+  ];
+  for (const files of cases) {
+    const dir = tempProject(files);
+    try {
+      const result = runCli(["--project", dir]);
+      assert.equal(result.status, 2, JSON.stringify(files));
+      assert.doesNotMatch(result.stdout, /No findings/);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+test("solution-style tsconfig scans referenced projects", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./bot" }],
+    }),
+    "bot/tsconfig.json": TSCONFIG,
+    "bot/src/index.ts":
+      'import { Client, Events, GatewayIntentBits } from "discord.js";\n' +
+      "const client = new Client({ intents: [GatewayIntentBits.Guilds] });\n" +
+      "client.on(Events.GuildMemberAdd, () => {});\n",
+    "bot/node_modules/discord.js/package.json": JSON.stringify({
+      name: "discord.js",
+      version: "14.0.0",
+      types: "index.d.ts",
+    }),
+    "bot/node_modules/discord.js/index.d.ts":
+      "export declare const Client: any;\n" +
+      "export declare const Events: any;\n" +
+      "export declare const GatewayIntentBits: any;\n",
+  });
+  try {
+    const result = scanProject({ cwd: dir });
+    assert.equal(result.sourceFileCount, 1);
+    assert.deepEqual(
+      result.diagnostics.map((d) => d.ruleId),
+      ["INTENT001"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("syntax errors in dependency .d.ts do not fail the scan; JSON not counted", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: {
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        skipLibCheck: true,
+        resolveJsonModule: true,
+        target: "ES2022",
+      },
+      include: ["src"],
+    }),
+    "src/index.ts": 'import data from "./data.json" with { type: "json" };\nconsole.log(data);\n',
+    "src/data.json": '{"name":"bot"}',
+    "node_modules/dep/package.json": JSON.stringify({
+      name: "dep",
+      types: "index.d.ts",
+    }),
+    "node_modules/dep/index.d.ts": "export declare const broken: ;;;\n",
+    "src/uses.ts": 'import { broken } from "dep";\nconsole.log(broken);\n',
+  });
+  try {
+    const result = scanProject({ cwd: dir });
+    // index.ts + uses.ts; data.json is not a scanned source file.
+    assert.equal(result.sourceFileCount, 2);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formatter hard-wraps, sanitizes, measures Unicode, and plurals info", () => {
+  const finding = (overrides) => ({
+    ruleId: "INTENT000",
+    category: "configuration",
+    severity: "info",
+    confidence: "low",
+    message: "x".repeat(120),
+    location: {
+      path: "src/\u001b[31mevil\u0007/" + "very-long-directory-name/".repeat(4) + "index.ts",
+      startLine: 1,
+      startColumn: 1,
+      endLine: 1,
+      endColumn: 2,
+    },
+    trigger: "https://example.com/" + "a".repeat(100),
+    evidence: "See https://discord.com/developers/docs/" + "b".repeat(90) + " 日本語テスト🎉 e\u0301",
+    ...overrides,
+  });
+  const output = formatDiagnostics(
+    [finding({}), finding({ trigger: "other" })],
+    { width: 60 },
+  );
+  assert.match(output, /2 info/);
+  assert.doesNotMatch(output, /infos/);
+  // Sanitized: no raw ESC/BEL from the path.
+  assert.ok(!output.includes("\u001b[31mevil"));
+  assert.ok(!output.includes("\u0007"));
+  // Different triggers are different groups.
+  assert.equal(output.match(/\[INTENT000\]/g).length, 2);
+  for (const line of output.split("\n")) {
+    // Display width: wide chars count 2, combining 0.
+    let width = 0;
+    for (const char of line) {
+      const code = char.codePointAt(0);
+      if (code === 0x0301) continue;
+      width += code >= 0x2e80 ? 2 : 1;
+    }
+    assert.ok(width <= 60, `line too wide (${width}): ${line}`);
+  }
+});
+
+test("diagnostic sorting is fully deterministic on ties", () => {
+  const base = {
+    ruleId: "PERM001",
+    category: "permission",
+    severity: "warning",
+    confidence: "high",
+    message: "Required bot permission: ModerateMembers",
+    location: {
+      path: "src/index.ts",
+      startLine: 1,
+      startColumn: 1,
+      endLine: 1,
+      endColumn: 2,
+    },
+  };
+  const a = { ...base, trigger: "b" };
+  const b = { ...base, trigger: "a" };
+  assert.deepEqual(
+    sortDiagnostics([a, b]).map((d) => d.trigger),
+    ["a", "b"],
+  );
+  assert.deepEqual(
+    sortDiagnostics([b, a]).map((d) => d.trigger),
+    ["a", "b"],
+  );
 });

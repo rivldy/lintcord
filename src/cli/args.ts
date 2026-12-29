@@ -48,7 +48,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
     }
     if (arg === "--project") {
       const value = argv[index + 1];
-      if (value === undefined || value.startsWith("-")) {
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
         throw new UsageError("--project requires a path argument.");
       }
       projectPath = value;

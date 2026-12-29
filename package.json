@@ -1,6 +1,6 @@
 {
   "name": "lintcord",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "description": "Local-first static analysis CLI for Discord.js projects: Gateway intent and bot-permission checks with source evidence.",
   "license": "MIT",
   "author": "Akbar Rivaldy",
@@ -38,7 +38,8 @@
     "README.md",
     "LICENSE",
     "CHANGELOG.md",
-    "SKILLS.md"
+    "SKILLS.md",
+    "AGENTS.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json",

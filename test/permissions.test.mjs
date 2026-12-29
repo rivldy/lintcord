@@ -143,3 +143,43 @@ test("payload builders are followed for channel sends", () => {
     // interaction responses go through the interaction webhook.
   ]);
 });
+
+test("argument-sensitive member edit, forum payloads, DM, and catalogue additions", () => {
+  const diagnostics = scanFixture("permission-variants");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "PERM005", // member.edit nick
+    "PERM001", // member.edit communicationDisabledUntil
+    "PERM004", // member.edit roles
+    "PERM019", // member.edit channel
+    "PERM023", "PERM028", "PERM029", "PERM031", // forum thread payload
+    // dm.messages.fetch/pin: no guild permission, no ViewChannel
+    "PERM023", "PERM028", // payload.embeds mutation
+    "PERM023", // reassigned payload without embeds
+    "PERM022", "PERM022", "PERM022", // numeric + enum thread types
+    "PERM023", // text["send"]
+    "PERM009", // message.crosspost
+    "PERM006", // suppressEmbeds
+    "PERM006", // reactions.removeAll
+    "PERM006", // reaction.users.remove
+    "PERM022", // message.startThread
+    "PERM003", // guild.bans.fetch
+    "PERM013", // guild.fetchWebhooks
+    "PERM012", // guild.fetchVanityData
+    "PERM027", // autoModerationRules.fetch
+    "PERM012", "PERM012", "PERM012", // disableInvites/onboarding/welcome
+    "PERM010", // channel.clone
+    "PERM010", // channels.setPositions
+    "PERM006", "PERM006", // voice/stage bulkDelete
+    "PERM013", // news.addFollower
+    "PERM010", "PERM010", "PERM010", // stageInstances create/edit/delete
+    "PERM017", // voice.setSuppressed
+    "PERM008", // messages.react
+    "PERM009", // messages.crosspost
+    "PERM023", // message.channel.send
+    "PERM014", // guild.soundboardSounds.create
+    "PERM023", // this.channel annotated
+    "PERM023", // annotated return type
+  ]);
+  assert.match(diagnostics[11].message, /CreatePrivateThreads/);
+  assert.match(diagnostics[12].message, /CreatePublicThreads/);
+});

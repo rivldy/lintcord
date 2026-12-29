@@ -96,7 +96,7 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
   ...requirement(
     "PERM003",
     ["GuildBanManager"],
-    ["create", "remove", "bulkCreate"],
+    ["create", "remove", "bulkCreate", "fetch"],
     ["BanMembers"],
     "high",
     HIERARCHY_CAVEAT,
@@ -166,11 +166,43 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
   ),
   ...requirement(
     "PERM006",
-    ["TextChannel", "NewsChannel", ...THREAD_CHANNELS, "MessageManager"],
+    [
+      "TextChannel",
+      "NewsChannel",
+      "VoiceChannel",
+      "StageChannel",
+      "BaseGuildVoiceChannel",
+      ...THREAD_CHANNELS,
+      "MessageManager",
+    ],
     ["bulkDelete"],
     ["ManageMessages"],
     "high",
     OVERWRITE_CAVEAT,
+  ),
+  ...requirement(
+    "PERM006",
+    ["Message"],
+    ["suppressEmbeds"],
+    ["ManageMessages"],
+    "medium",
+    "Suppressing embeds on the bot's own message needs no permission; suppressing another user's message needs ManageMessages.",
+  ),
+  ...requirement(
+    "PERM006",
+    ["ReactionManager"],
+    ["removeAll"],
+    ["ManageMessages"],
+    "medium",
+    "Removing all reactions in a guild channel needs ManageMessages; in DMs it does not.",
+  ),
+  ...requirement(
+    "PERM006",
+    ["ReactionUserManager"],
+    ["remove"],
+    ["ManageMessages"],
+    "medium",
+    "Removing the bot's own reaction needs no permission; removing another user's reaction needs ManageMessages.",
   ),
   ...requirement(
     "PERM006",
@@ -192,20 +224,70 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
   // PERM008 — AddReactions.
   ...requirement(
     "PERM008",
-    ["Message"],
+    ["Message", "MessageManager"],
     ["react"],
     ["AddReactions"],
     "medium",
     "Adding a new reaction in a guild channel needs AddReactions; reacting with an existing reaction, or in DMs, does not.",
   ),
+  // PERM009 — ManageMessages/SendMessages for crossposting, and
+  // CreatePublicThreads for starting a thread from a message.
+  ...requirement(
+    "PERM009",
+    ["Message", "GuildMessageManager"],
+    ["crosspost"],
+    ["ManageMessages"],
+    "medium",
+    "Crossposting the bot's own announcement only needs SendMessages; crossposting another user's message additionally needs ManageMessages.",
+  ),
+  ...requirement(
+    "PERM022",
+    ["Message"],
+    ["startThread"],
+    ["CreatePublicThreads"],
+    "high",
+    OVERWRITE_CAVEAT,
+  ),
   // PERM010 — ManageChannels.
   ...requirement(
     "PERM010",
     GUILD_CHANNELS,
-    ["delete", "edit", "setName", "setPosition", "setParent", "lockPermissions"],
+    [
+      "delete",
+      "edit",
+      "setName",
+      "setPosition",
+      "setParent",
+      "lockPermissions",
+      "clone",
+    ],
     ["ManageChannels"],
     "high",
     OVERWRITE_CAVEAT,
+  ),
+  ...requirement(
+    "PERM010",
+    ["GuildChannelManager", "ChannelManager"],
+    ["setPosition", "setPositions"],
+    ["ManageChannels"],
+    "high",
+    OVERWRITE_CAVEAT,
+  ),
+  ...requirement(
+    "PERM010",
+    ["StageInstance", "StageInstanceManager"],
+    ["create", "edit", "delete", "setTopic"],
+    ["ManageChannels"],
+    "medium",
+    "Managing a stage instance requires being a stage moderator, which includes ManageChannels (plus MuteMembers and MoveMembers) on the stage channel.",
+  ),
+  ...requirement(
+    "PERM010",
+    ["StageChannel"],
+    ["createStageInstance"],
+    ["ManageChannels"],
+    "medium",
+    "Managing a stage instance requires being a stage moderator, which includes ManageChannels (plus MuteMembers and MoveMembers) on the stage channel.",
   ),
   ...requirement(
     "PERM010",
@@ -294,6 +376,10 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
       "setPublicUpdatesChannel",
       "setPremiumProgressBarEnabled",
       "setWidgetSettings",
+      "disableInvites",
+      "editOnboarding",
+      "editWelcomeScreen",
+      "fetchVanityData",
     ],
     ["ManageGuild"],
   ),
@@ -313,6 +399,20 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
     ["ManageWebhooks"],
     "medium",
     "Editing or deleting a webhook through its own token may not need ManageWebhooks; managing webhooks as the bot does.",
+  ),
+  ...requirement(
+    "PERM013",
+    ["Guild", "GuildChannelManager"],
+    ["fetchWebhooks"],
+    ["ManageWebhooks"],
+  ),
+  ...requirement(
+    "PERM013",
+    ["NewsChannel", "GuildChannelManager"],
+    ["addFollower"],
+    ["ManageWebhooks"],
+    "high",
+    "Following an announcement channel creates a webhook in the target channel, which needs ManageWebhooks there.",
   ),
   // PERM014 — guild expressions: create/edit own vs manage all.
   ...requirement(
@@ -348,6 +448,14 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
   ),
   // PERM017/018/019 — voice moderation.
   ...requirement("PERM017", ["VoiceState"], ["setMute"], ["MuteMembers"]),
+  ...requirement(
+    "PERM017",
+    ["VoiceState"],
+    ["setSuppressed"],
+    ["MuteMembers"],
+    "medium",
+    "Suppressing or unsuppressing another member on a stage needs MuteMembers (stage moderator); requesting to speak for the bot itself does not.",
+  ),
   ...requirement("PERM018", ["VoiceState"], ["setDeafen"], ["DeafenMembers"]),
   ...requirement(
     "PERM019",
@@ -444,6 +552,7 @@ export const PERMISSION_REQUIREMENTS: readonly PermissionRequirement[] = [
     "PERM027",
     ["AutoModerationRule", "AutoModerationRuleManager"],
     [
+      "fetch",
       "create",
       "edit",
       "delete",
@@ -500,4 +609,6 @@ export const CLASS_PARENTS: Readonly<Record<string, readonly string[]>> = {
   GuildForumThreadManager: ["ThreadManager"],
   GuildMessageManager: ["MessageManager"],
   DMMessageManager: ["MessageManager"],
+  PartialGroupDMMessageManager: ["MessageManager"],
+  ForumThreadChannel: ["ThreadChannel"],
 };

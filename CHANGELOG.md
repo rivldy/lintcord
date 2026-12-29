@@ -1,6 +1,39 @@
 # Changelog
 
-## 0.4.4 — 2026-12-22
+## 0.4.5 — 2026-12-28
+
+Bug-fix release from a full audit of 0.4.4. Intent analysis: `Client`
+subclasses (including subclass-of-subclass) now resolve through their
+constructor's `super(...)` call instead of reporting false missing
+intents; quoted/getter `intents` keys, nested spreads, element-access
+`Events["..."]` / `GatewayIntentBits["..."]`, namespace
+`Discord.IntentsBitField`, and `IntentsBitField.remove(...)` are
+recognized; `intents.push` / `bits.add` / `client.options.intents.add`
+mutations are followed; reassignments and unresolvable spreads after
+`intents` report unknown (`INTENT000`) instead of a definite error.
+`MessageContent` detection follows aliases, destructured parameters,
+and method handlers, and no longer fires on shadowed locals or plain
+writes. Project loading follows `references` (solution-style
+tsconfigs), fails with exit 2 when zero analyzable files remain or
+`--project` points at a non-tsconfig file or an empty path, ignores
+syntax errors in dependency declaration files, and does not count JSON
+files as scanned. Permissions: argument-sensitive `GuildMember.edit`,
+forum/media thread starter payloads, DM message managers no longer
+report guild permissions, payload mutations/reassignments are followed,
+numeric thread types and `channel["send"](...)` are recognized, the
+catalogue gains crosspost, suppressEmbeds, reaction removal,
+startThread, ban/automod fetching, guild vanity/onboarding/welcome/
+invite controls, channel clone/positions, voice/stage bulkDelete,
+announcement followers, stage instances, stage suppression, and
+message-manager react/crosspost, and annotation-only receivers
+(`this.channel`, annotated return types, `message.channel`,
+`guild.soundboardSounds`) resolve. The formatter never exceeds the
+panel width (hard-wrapping long words/URLs, wrapped titles and
+locations), sanitizes control characters, measures Unicode display
+width, prints "2 info", groups by trigger, and sorts ties
+deterministically. `AGENTS.md` is now included in the npm tarball.
+
+## 0.4.4 — 2026-12-27
 
 Retired the completed roadmap document and replaced it with
 `SKILLS.md`, an agent skill for running Lintcord, interpreting intent
