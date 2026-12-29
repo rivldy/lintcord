@@ -183,3 +183,152 @@ test("argument-sensitive member edit, forum payloads, DM, and catalogue addition
   assert.match(diagnostics[11].message, /CreatePrivateThreads/);
   assert.match(diagnostics[12].message, /CreatePublicThreads/);
 });
+
+function summaries(diagnostics) {
+  return diagnostics.map(
+    (diagnostic) =>
+      `${diagnostic.ruleId} ${diagnostic.confidence} ${diagnostic.message}`,
+  );
+}
+
+test("destructured and aliased methods keep their receiver", () => {
+  const diagnostics = scanFixture("perm2-destructured-methods");
+  assert.deepEqual(summaries(diagnostics), [
+    // const { send } = text; send.call(text, { embeds })
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    "PERM031 medium Required bot permission: ViewChannel",
+    // send({ embeds }) bare
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // send.apply(text, [{ embeds }])
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // const { send: alias } = text; alias.call(text, { embeds })
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // const chained = alias; chained({ embeds })
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // const extracted = text.send; extracted.call(text, { embeds })
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // extracted({ content })
+    "PERM023 high Required bot permission: SendMessages",
+    // text.send.bind(text, { embeds }) then bound()
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Catalogue methods generally: timeout, kick, edit.
+    "PERM001 high Required bot permission: ModerateMembers",
+    "PERM002 high Required bot permission: KickMembers",
+    "PERM004 high Required bot permission: ManageRoles",
+    // DM receiver, unknown origin, and reassigned alias: nothing.
+  ]);
+});
+
+test("payload mutations apply only from when they run", () => {
+  const diagnostics = scanFixture("perm2-payload-timing");
+  assert.deepEqual(summaries(diagnostics), [
+    // send(after) before after.embeds is set
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM031 medium Required bot permission: ViewChannel",
+    // send(after) after the mutation
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // send(fileAfter) before/after fileAfter.files is set
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM029 medium Required bot permission: AttachFiles",
+    // Mutation before the send
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Reassignment after the first send; second send is plain
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    "PERM023 high Required bot permission: SendMessages",
+    // Mutation in an uncalled function is ignored
+    "PERM023 high Required bot permission: SendMessages",
+    // delete before the send
+    "PERM023 high Required bot permission: SendMessages",
+    // delete after the first send; second send has no embeds
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    "PERM023 high Required bot permission: SendMessages",
+    // Conditional delete may not run
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Known spread without embeds does not erase embeds
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Explicit embeds: [] spread and dynamic spread overwrite
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM023 high Required bot permission: SendMessages",
+    // Static embeds after a dynamic spread
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Spread variable before/after spread.embeds = []
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    "PERM023 high Required bot permission: SendMessages",
+  ]);
+});
+
+test("member edit options: undefined, conditional, computed, timing", () => {
+  const diagnostics = scanFixture("perm2-member-edit-options");
+  assert.deepEqual(summaries(diagnostics), [
+    // roles: undefined and nick: undefined report nothing.
+    // cond ? { roles } : { nick }
+    "PERM004 high Required bot permission: ManageRoles",
+    "PERM005 medium Required bot permission: ManageNicknames",
+    // { [key]: [] } with key = "roles" as const, { ["nick"]: "x" }
+    "PERM004 high Required bot permission: ManageRoles",
+    "PERM005 medium Required bot permission: ManageNicknames",
+    // { ...base } with base = { roles: [] }
+    "PERM004 high Required bot permission: ManageRoles",
+    // { nick: "x", ...{ nick: undefined } } reports nothing.
+    // { roles: [], ...dynamic } may be overwritten: medium.
+    "PERM004 medium Required bot permission: ManageRoles",
+    // { ...dynamic, roles: [] } stays high.
+    "PERM004 high Required bot permission: ManageRoles",
+    // Fully dynamic options report nothing.
+    // added.roles = [] between the two edits
+    "PERM004 high Required bot permission: ManageRoles",
+    // cleared.roles = undefined between the two edits
+    "PERM004 high Required bot permission: ManageRoles",
+    // replaced = { nick } between the two edits
+    "PERM004 high Required bot permission: ManageRoles",
+    "PERM005 medium Required bot permission: ManageNicknames",
+    // delete deleted.roles leaves nick
+    "PERM005 medium Required bot permission: ManageNicknames",
+    // Mutation in an uncalled function is ignored.
+    // Conditional delete may not run
+    "PERM004 high Required bot permission: ManageRoles",
+    // cond ? { roles } : { mute } stored in a variable
+    "PERM004 high Required bot permission: ManageRoles",
+    "PERM017 high Required bot permission: MuteMembers",
+    // { nick: "x", ...spread } before spread.nick = undefined;
+    // the second edit reports nothing.
+    "PERM005 medium Required bot permission: ManageNicknames",
+  ]);
+});
+
+test("DM/guild union composition decides the send permission", () => {
+  const diagnostics = scanFixture("perm2-dm-union-send");
+  assert.deepEqual(summaries(diagnostics), [
+    // TextChannel | DMChannel: SendMessages alone
+    "PERM023 medium Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    "PERM031 medium Required bot permission: ViewChannel",
+    // ThreadChannel | DMChannel: SendMessagesInThreads alone
+    "PERM024 medium Required bot permission: SendMessagesInThreads",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // TextChannel | ThreadChannel: genuine any-of
+    "PERM023 high Required bot permission: one of SendMessages, SendMessagesInThreads",
+    // DM alone and narrowed-to-DM report nothing.
+    // Narrowed to guild
+    "PERM023 high Required bot permission: SendMessages",
+    "PERM028 medium Required bot permission: EmbedLinks",
+    // Narrowed to thread
+    "PERM024 high Required bot permission: SendMessagesInThreads",
+  ]);
+});

@@ -36,22 +36,34 @@ Exit codes:
 export function parseArgs(argv: readonly string[]): CliAction {
   let projectPath: string | undefined;
   let color: boolean | undefined;
+  // The first --help/--version wins, but only after every argument has
+  // been validated: `--help --bogus` is a usage error, not help.
+  let special: "help" | "version" | undefined;
+
+  const setProjectPath = (value: string): void => {
+    if (projectPath !== undefined) {
+      throw new UsageError("--project may only be given once.");
+    }
+    projectPath = value;
+  };
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index] as string;
 
     if (arg === "--help" || arg === "-h") {
-      return { kind: "help" };
+      special ??= "help";
+      continue;
     }
     if (arg === "--version" || arg === "-v") {
-      return { kind: "version" };
+      special ??= "version";
+      continue;
     }
     if (arg === "--project") {
       const value = argv[index + 1];
       if (value === undefined || value.length === 0 || value.startsWith("-")) {
         throw new UsageError("--project requires a path argument.");
       }
-      projectPath = value;
+      setProjectPath(value);
       index += 1;
       continue;
     }
@@ -60,7 +72,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
       if (value.length === 0) {
         throw new UsageError("--project requires a path argument.");
       }
-      projectPath = value;
+      setProjectPath(value);
       continue;
     }
     if (arg === "--no-color") {
@@ -70,6 +82,9 @@ export function parseArgs(argv: readonly string[]): CliAction {
     throw new UsageError(`Unknown argument: ${arg}`);
   }
 
+  if (special !== undefined) {
+    return { kind: special };
+  }
   return {
     kind: "scan",
     ...(projectPath !== undefined ? { projectPath } : {}),

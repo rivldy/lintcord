@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.4.5 — 2026-12-28
+## 0.4.5 — 2026-12-29
 
 Bug-fix release from a full audit of 0.4.4. Intent analysis: `Client`
 subclasses (including subclass-of-subclass) now resolve through their
@@ -8,8 +8,9 @@ constructor's `super(...)` call instead of reporting false missing
 intents; quoted/getter `intents` keys, nested spreads, element-access
 `Events["..."]` / `GatewayIntentBits["..."]`, namespace
 `Discord.IntentsBitField`, and `IntentsBitField.remove(...)` are
-recognized; `intents.push` / `bits.add` / `client.options.intents.add`
-mutations are followed; reassignments and unresolvable spreads after
+recognized; `intents.push` / `bits.add` mutations before construction are
+followed (discarded `client.options.intents.add/remove` calls are
+no-ops, as in discord.js itself); reassignments and unresolvable spreads after
 `intents` report unknown (`INTENT000`) instead of a definite error.
 `MessageContent` detection follows aliases, destructured parameters,
 and method handlers, and no longer fires on shadowed locals or plain
@@ -32,6 +33,28 @@ panel width (hard-wrapping long words/URLs, wrapped titles and
 locations), sanitizes control characters, measures Unicode display
 width, prints "2 info", groups by trigger, and sorts ties
 deterministically. `AGENTS.md` is now included in the npm tarball.
+
+A second audit pass before release fixed more false positives and
+false negatives in the same version: registrations through client
+parameters, factories, `bot.client`, and constructor injection are
+associated with their call sites (unresolved ones report
+`INTENT000`); barrel re-exports, `require("discord.js").Client`,
+plain aliases, and custom event constants resolve; `MessageContent`
+reads through helper forwarding, `reaction.message`, and
+bulk-delete collections are detected; mutation timing is respected
+for intents, payloads, and `GuildMember.edit` options (mutations
+after construction/send no longer count, conditional mutations are
+unknown, `undefined` fields are absent); destructured/aliased
+methods such as `send.call(channel, ...)` keep their receiver;
+DM/guild union sends name only the permissions that union can need;
+`--help`/`--version` no longer swallow unknown arguments and a
+repeated `--project` is a usage error; project references and file
+deduplication use real paths (symlink aliases no longer recurse or
+double-report), references must point at a tsconfig, and deeply
+nested files fail with an error naming the file; the formatter
+sanitizes non-finite API options; and the package exports a
+`require` condition so CommonJS consumers on Node >= 22.12 can load
+the programmatic API.
 
 ## 0.4.4 — 2026-12-27
 
