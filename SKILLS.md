@@ -74,9 +74,14 @@ source location listed.
   unresolved. Inspect it manually; do not report a definite missing
   intent from dynamic code. Client subclasses are resolved through
   their constructor's `super(...)` call, and statically visible
-  `intents.push` / `bits.add` / `client.options.intents.add` mutations
-  are followed; reassigned clients/intents and unresolvable spreads
-  after `intents` are unknown, never definite errors.
+  `intents.push` / `bits.add` mutations before construction are
+  followed (discarded `client.options.intents.add/remove` calls are
+  no-ops, as in discord.js); reassigned clients/intents and
+  unresolvable spreads after `intents` are unknown, never definite
+  errors. Registrations through client parameters, factories,
+  `bot.client`, and constructor injection are associated with their
+  in-project call sites; a client parameter or factory result that
+  cannot be associated reports `INTENT000`.
 - `messageCreate` alone does not require `MessageContent`. That
   privileged intent is reported only when gated fields such as
   `content`, `embeds`, `attachments`, `components`, or `poll` are read.

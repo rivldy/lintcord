@@ -3,6 +3,8 @@ import {
   type Diagnostic,
 } from "../diagnostics/types.js";
 import {
+  deepNestingError,
+  isStackOverflowError,
   loadProject,
   type LoadProjectOptions,
 } from "../project/loadProject.js";
@@ -27,7 +29,23 @@ export interface ScanResult {
  */
 export function scanProject(options: LoadProjectOptions = {}): ScanResult {
   const project = loadProject(options);
-  const diagnostics = sortDiagnostics(runRules(project));
+  let diagnostics: Diagnostic[];
+  try {
+    diagnostics = sortDiagnostics(runRules(project));
+  } catch (error) {
+    // Rule traversal recurses over the AST, so a file with an extremely
+    // deep expression (for example a binary-operator chain thousands of
+    // terms long) can overflow the stack here even though it parsed.
+    // Name that file instead of surfacing a bare RangeError; every
+    // other error propagates unchanged.
+    if (isStackOverflowError(error)) {
+      throw deepNestingError(
+        project.rootDir,
+        project.sourceFiles.map((sourceFile) => sourceFile.fileName),
+      );
+    }
+    throw error;
+  }
   return {
     rootDir: project.rootDir,
     configPath: project.configPath,

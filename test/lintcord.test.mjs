@@ -6,6 +6,7 @@ import {
   readdirSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,6 +16,7 @@ import { fileURLToPath } from "node:url";
 import {
   exitCodeForDiagnostics,
   formatDiagnostics,
+  ProjectLoadError,
   scanProject,
   sortDiagnostics,
 } from "../dist/index.js";
@@ -452,5 +454,379 @@ test("diagnostic sorting is fully deterministic on ties", () => {
   assert.deepEqual(
     sortDiagnostics([b, a]).map((d) => d.trigger),
     ["a", "b"],
+  );
+});
+
+test("parseArgs validates every argument, even after --help/--version", () => {
+  for (const argv of [
+    ["--help", "--bogus"],
+    ["--version", "--bogus"],
+    ["-h", "--bogus"],
+    ["-v", "--bogus"],
+    ["--bogus", "--help"],
+    ["--help", "positional"],
+    ["--help", "--project"],
+    ["--version", "--project="],
+  ]) {
+    assert.throws(() => parseArgs(argv), UsageError, argv.join(" "));
+  }
+  // The first of --help/--version wins when everything is valid.
+  assert.deepEqual(parseArgs(["--help", "--version"]), { kind: "help" });
+  assert.deepEqual(parseArgs(["--version", "--help"]), { kind: "version" });
+  assert.deepEqual(parseArgs(["-h", "-v"]), { kind: "help" });
+});
+
+test("parseArgs rejects a duplicated --project in every form", () => {
+  for (const argv of [
+    ["--project", "a", "--project", "b"],
+    ["--project=a", "--project=b"],
+    ["--project", "a", "--project=b"],
+    ["--project=a", "--project", "b"],
+    ["--help", "--project", "a", "--project", "b"],
+  ]) {
+    assert.throws(
+      () => parseArgs(argv),
+      /--project may only be given once/,
+      argv.join(" "),
+    );
+  }
+});
+
+test("CLI exits 2 for invalid arguments after --help/--version", () => {
+  for (const argv of [
+    ["--help", "--bogus"],
+    ["--version", "--bogus"],
+    ["-h", "--bogus"],
+    ["--project", basicBot, "--project=" + basicBot],
+  ]) {
+    const result = runCli(argv);
+    assert.equal(result.status, 2, argv.join(" "));
+    assert.doesNotMatch(result.stdout, /Usage:/);
+  }
+});
+
+test("package exports expose import, require, and default entry points", () => {
+  const packageJson = JSON.parse(
+    readFileSync(path.join(repoRoot, "package.json"), "utf8"),
+  );
+  assert.equal(packageJson.exports["."].import, "./dist/index.js");
+  assert.equal(packageJson.exports["."].require, "./dist/index.js");
+  assert.equal(packageJson.exports["."].default, "./dist/index.js");
+});
+
+test("require('lintcord') loads the ESM entry point", (t) => {
+  // require() of an ES module needs Node >= 22.12; on older 22.x the
+  // require condition resolves but Node itself refuses to load it.
+  const [major, minor] = process.versions.node.split(".").map(Number);
+  if (major < 22 || (major === 22 && minor < 12)) {
+    t.skip("require of ESM needs Node >= 22.12");
+    return;
+  }
+  const dir = mkdtempSync(path.join(tmpdir(), "lintcord-require-"));
+  try {
+    mkdirSync(path.join(dir, "node_modules"), { recursive: true });
+    symlinkSync(
+      repoRoot,
+      path.join(dir, "node_modules", "lintcord"),
+      "junction",
+    );
+    writeFileSync(
+      path.join(dir, "check.cjs"),
+      'const lintcord = require("lintcord");\n' +
+        "console.log(typeof lintcord.scanProject, typeof lintcord.formatDiagnostics);\n",
+    );
+    const result = spawnSync(process.execPath, ["check.cjs"], {
+      cwd: dir,
+      encoding: "utf8",
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(result.stdout.trim(), "function function");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("self-reference through a symlinked alias does not recurse", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      ...JSON.parse(TSCONFIG),
+      references: [{ path: "./self" }],
+    }),
+    "src/index.ts": "export {};\n",
+  });
+  try {
+    symlinkSync(dir, path.join(dir, "self"), "junction");
+    const result = scanProject({ cwd: dir });
+    assert.equal(result.sourceFileCount, 1);
+    assert.deepEqual(result.diagnostics, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the same file through a symlinked alias is counted and reported once", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: {
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        skipLibCheck: true,
+        target: "ES2022",
+      },
+      files: ["src/index.ts", "alias/index.ts"],
+    }),
+    "src/index.ts":
+      'import { Client, Events, GatewayIntentBits } from "discord.js";\n' +
+      "const client = new Client({ intents: [GatewayIntentBits.Guilds] });\n" +
+      "client.on(Events.GuildMemberAdd, () => {});\n",
+    "node_modules/discord.js/package.json": JSON.stringify({
+      name: "discord.js",
+      version: "14.0.0",
+      types: "index.d.ts",
+    }),
+    "node_modules/discord.js/index.d.ts":
+      "export declare const Client: any;\n" +
+      "export declare const Events: any;\n" +
+      "export declare const GatewayIntentBits: any;\n",
+  });
+  try {
+    symlinkSync(path.join(dir, "src"), path.join(dir, "alias"), "junction");
+    const result = scanProject({ cwd: dir });
+    assert.equal(result.sourceFileCount, 1);
+    assert.deepEqual(
+      result.diagnostics.map((d) => d.ruleId),
+      ["INTENT001"],
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("referencing the same project through an alias scans it once", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./bot" }, { path: "./aliasbot" }],
+    }),
+    "bot/tsconfig.json": TSCONFIG,
+    "bot/src/index.ts": "export const x = 1;\n",
+  });
+  try {
+    symlinkSync(path.join(dir, "bot"), path.join(dir, "aliasbot"), "junction");
+    const result = scanProject({ cwd: dir });
+    assert.equal(result.sourceFileCount, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("a reference to a non-tsconfig file exits 2", () => {
+  const dir = tempProject({
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./bot/package.json" }],
+    }),
+    "bot/package.json": "{}",
+    "bot/tsconfig.json": TSCONFIG,
+    "bot/src/index.ts": "export {};\n",
+  });
+  try {
+    assert.throws(
+      () => scanProject({ cwd: dir }),
+      /Referenced project must point to a tsconfig file.*not package\.json/,
+    );
+    const result = runCli(["--project", dir]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /must point to a tsconfig file/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("reference cycles and diamonds still scan each project once", () => {
+  const cycle = tempProject({
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./a" }],
+    }),
+    "a/tsconfig.json": JSON.stringify({
+      compilerOptions: { skipLibCheck: true },
+      include: ["src"],
+      references: [{ path: "../b" }],
+    }),
+    "a/src/a.ts": "export const a = 1;\n",
+    "b/tsconfig.json": JSON.stringify({
+      compilerOptions: { skipLibCheck: true },
+      include: ["src"],
+      references: [{ path: "../a" }],
+    }),
+    "b/src/b.ts": "export const b = 1;\n",
+  });
+  const diamond = tempProject({
+    "tsconfig.json": JSON.stringify({
+      files: [],
+      references: [{ path: "./a" }, { path: "./b" }],
+    }),
+    "a/tsconfig.json": JSON.stringify({
+      compilerOptions: { skipLibCheck: true },
+      include: ["src"],
+      references: [{ path: "../shared" }],
+    }),
+    "a/src/a.ts": "export const a = 1;\n",
+    "b/tsconfig.json": JSON.stringify({
+      compilerOptions: { skipLibCheck: true },
+      include: ["src"],
+      references: [{ path: "../shared" }],
+    }),
+    "b/src/b.ts": "export const b = 1;\n",
+    "shared/tsconfig.json": TSCONFIG,
+    "shared/src/s.ts": "export const s = 1;\n",
+  });
+  try {
+    assert.equal(scanProject({ cwd: cycle }).sourceFileCount, 2);
+    assert.equal(scanProject({ cwd: diamond }).sourceFileCount, 3);
+  } finally {
+    rmSync(cycle, { recursive: true, force: true });
+    rmSync(diamond, { recursive: true, force: true });
+  }
+});
+
+test("extremely deep call nesting is a clear exit-2 error naming the file", () => {
+  const depth = 5000;
+  const dir = tempProject({
+    "tsconfig.json": TSCONFIG,
+    "src/index.ts":
+      "declare function f(x: number): number;\n" +
+      "export const x = " +
+      "f(".repeat(depth) +
+      "1" +
+      ")".repeat(depth) +
+      ";\n",
+  });
+  try {
+    assert.throws(
+      () => scanProject({ cwd: dir }),
+      (error) =>
+        error instanceof ProjectLoadError &&
+        /nested too deeply/.test(error.message) &&
+        /src\/index\.ts/.test(error.message),
+    );
+    const result = runCli(["--project", dir]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /nested too deeply/);
+    assert.match(result.stderr, /src\/index\.ts/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("an extremely long binary chain is a clear exit-2 error naming the file", () => {
+  const dir = tempProject({
+    "tsconfig.json": TSCONFIG,
+    "src/index.ts":
+      "export const x = " + Array(10000).fill("1").join("+") + ";\n",
+  });
+  try {
+    assert.throws(
+      () => scanProject({ cwd: dir }),
+      (error) =>
+        error instanceof ProjectLoadError &&
+        /nested too deeply/.test(error.message) &&
+        /src\/index\.ts/.test(error.message),
+    );
+    const result = runCli(["--project", dir]);
+    assert.equal(result.status, 2);
+    assert.match(result.stderr, /nested too deeply/);
+    assert.match(result.stderr, /src\/index\.ts/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("moderately nested code still scans normally", () => {
+  const dir = tempProject({
+    "tsconfig.json": TSCONFIG,
+    "src/index.ts":
+      "declare function f(x: number): number;\n" +
+      "export const x = " +
+      "f(".repeat(100) +
+      "1" +
+      ")".repeat(100) +
+      ";\n" +
+      "export const y = " +
+      Array(100).fill("1").join("+") +
+      ";\n",
+  });
+  try {
+    const result = scanProject({ cwd: dir });
+    assert.equal(result.sourceFileCount, 1);
+    assert.deepEqual(result.diagnostics, []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("formatter sanitizes non-finite width, duration, and file count", () => {
+  const finding = {
+    ruleId: "PERM001",
+    category: "permission",
+    severity: "warning",
+    confidence: "high",
+    message: "Required bot permission: ModerateMembers",
+    location: {
+      path: "src/index.ts",
+      startLine: 1,
+      startColumn: 1,
+      endLine: 1,
+      endColumn: 2,
+    },
+  };
+  // NaN/Infinity width falls back to the default 88-column panel.
+  for (const width of [NaN, Infinity, -Infinity]) {
+    const output = formatDiagnostics([finding], { width });
+    assert.doesNotMatch(output, /NaN|Infinity/);
+    const border = output.trimEnd().split("\n").at(-1);
+    assert.equal(border.length, 88, `width=${width}`);
+  }
+  // A fractional width is floored, keeping every border aligned.
+  const fractional = formatDiagnostics([finding], { width: 72.9 });
+  assert.equal(fractional.trimEnd().split("\n").at(-1).length, 72);
+
+  // Invalid durations are omitted from the summary, never printed raw.
+  for (const durationMs of [NaN, Infinity, -Infinity, -5]) {
+    assert.equal(
+      formatDiagnostics([], { durationMs }),
+      "✓ No findings.\n",
+      `durationMs=${durationMs}`,
+    );
+  }
+  assert.equal(
+    formatDiagnostics([], { durationMs: 0 }),
+    "✓ No findings. · 0ms\n",
+  );
+  assert.equal(
+    formatDiagnostics([], { durationMs: 1500 }),
+    "✓ No findings. · 1.5s\n",
+  );
+
+  // Invalid file counts are omitted; fractional counts are floored.
+  for (const sourceFileCount of [NaN, Infinity, -Infinity, -1]) {
+    assert.equal(
+      formatDiagnostics([], { sourceFileCount }),
+      "✓ No findings.\n",
+      `sourceFileCount=${sourceFileCount}`,
+    );
+  }
+  assert.equal(
+    formatDiagnostics([], { sourceFileCount: 2.7 }),
+    "✓ No findings. · 2 files scanned\n",
+  );
+  assert.equal(
+    formatDiagnostics([], { sourceFileCount: 1.9 }),
+    "✓ No findings. · 1 file scanned\n",
+  );
+  assert.equal(
+    formatDiagnostics([], { sourceFileCount: 0 }),
+    "✓ No findings. · 0 files scanned\n",
   );
 });

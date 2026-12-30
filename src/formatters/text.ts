@@ -183,17 +183,33 @@ export function formatDiagnostics(
   options: FormatOptions = {},
 ): string {
   const color = options.color ?? false;
-  const width = Math.min(100, Math.max(60, options.width ?? 88));
+  // Sanitize API-supplied numbers: a NaN/Infinity width would corrupt
+  // every panel border, and non-finite or negative counts/durations
+  // would print nonsense in the summary. Invalid values fall back to
+  // the default width or are omitted from the summary entirely.
+  const width =
+    options.width !== undefined && Number.isFinite(options.width)
+      ? Math.min(100, Math.max(60, Math.floor(options.width)))
+      : 88;
   const paint: Paint = (code, text) =>
     color ? `${code}${text}${RESET}` : text;
 
   const meta: string[] = [];
-  if (options.sourceFileCount !== undefined) {
+  if (
+    options.sourceFileCount !== undefined &&
+    Number.isFinite(options.sourceFileCount) &&
+    options.sourceFileCount >= 0
+  ) {
+    const sourceFileCount = Math.floor(options.sourceFileCount);
     meta.push(
-      `${options.sourceFileCount} file${options.sourceFileCount === 1 ? "" : "s"} scanned`,
+      `${sourceFileCount} file${sourceFileCount === 1 ? "" : "s"} scanned`,
     );
   }
-  if (options.durationMs !== undefined) {
+  if (
+    options.durationMs !== undefined &&
+    Number.isFinite(options.durationMs) &&
+    options.durationMs >= 0
+  ) {
     meta.push(formatDuration(options.durationMs));
   }
   const metaText = meta.length > 0 ? ` · ${meta.join(" · ")}` : "";

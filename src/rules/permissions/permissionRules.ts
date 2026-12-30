@@ -47,6 +47,8 @@ const GUILD_TEXT_SENDERS = new Set([
   "NewsChannel",
   "VoiceChannel",
   "StageChannel",
+  "BaseGuildTextChannel",
+  "BaseGuildVoiceChannel",
 ]);
 const THREAD_SENDERS = new Set([
   "ThreadChannel",
@@ -56,6 +58,7 @@ const THREAD_SENDERS = new Set([
 const DM_SENDERS = new Set([
   "DMChannel",
   "PartialDMChannel",
+  "GroupDMChannel",
   "PartialGroupDMChannel",
   "User",
   "GuildMember",
@@ -140,8 +143,22 @@ const MANAGER_ELEMENT_CLASSES: Readonly<Record<string, string>> = {
   GuildForumThreadManager: "ThreadChannel",
 };
 
-type PayloadFieldState = "present" | "absent" | "unknown";
-type PayloadFields = Record<"embeds" | "files", PayloadFieldState>;
+/**
+ * State of one statically tracked object field.
+ *
+ * - `present`: the field is set to a value that counts (for message
+ *   payloads, a non-empty or dynamic embeds/files value; for member
+ *   edit options, any value other than `undefined`).
+ * - `absent`: the field is explicitly set to a non-counting value
+ *   (`embeds: []`, `roles: undefined`). Spreading such an object over
+ *   an earlier value overwrites it.
+ * - `missing`: the field is known not to be a key of the object at
+ *   all. Spreading such an object does not touch an earlier value,
+ *   because spread only copies keys that exist.
+ * - `unknown`: the field may or may not be set (dynamic object).
+ */
+type FieldState = "present" | "absent" | "missing" | "unknown";
+type PayloadFields = Record<"embeds" | "files", FieldState>;
 type PayloadCallable =
   | ts.FunctionDeclaration
   | ts.MethodDeclaration
@@ -153,25 +170,103 @@ interface PayloadSubstitution {
 }
 type PayloadContext = ReadonlyMap<string, PayloadSubstitution>;
 
-function absentPayloadFields(): PayloadFields {
-  return { embeds: "absent", files: "absent" };
+/** One GuildMember.edit option field and whether it may be overwritten. */
+interface MemberFieldInfo {
+  state: FieldState;
+  /**
+   * A dynamic spread (or computed key) after the static field may
+   * overwrite it with `undefined`, so the finding is not high
+   * confidence even though the field is statically present.
+   */
+  downgraded: boolean;
+}
+
+/**
+ * Statically tracked GuildMember.edit options. `dynamic` means the
+ * object may carry further fields beyond the tracked ones (it came
+ * from, or spreads, a dynamic options object); dynamic fields are
+ * never reported on their own, but spreading a dynamic object over a
+ * static field downgrades that field.
+ */
+interface MemberOptions {
+  fields: Map<string, MemberFieldInfo>;
+  dynamic: boolean;
+}
+
+const MEMBER_EDIT_FIELDS = [
+  "nick",
+  "communicationDisabledUntil",
+  "roles",
+  "channel",
+  "mute",
+  "deaf",
+] as const;
+
+/**
+ * A method value traced back to a discord.js receiver: a direct
+ * `receiver.method` access, a destructured or aliased binding
+ * (`const { send } = text`, `const t = text.send`), or a `.bind(...)`
+ * of either. `presetArgs` holds arguments fixed by `.bind(...)`.
+ */
+interface MethodBinding {
+  method: string;
+  receiverClasses: Set<string>;
+  /** Expression the method was taken from, for `.call(thisArg)` checks. */
+  receiverExpression?: ts.Expression;
+  presetArgs: readonly (ts.Expression | undefined)[];
+  /** True when `.bind(...)` already fixed the receiver. */
+  bound: boolean;
+}
+
+/** A statically visible write to a tracked variable, in source order. */
+interface VariableMutation {
+  pos: number;
+  /** Declaring-module writes sort before importing-module writes. */
+  order: number;
+  kind: "reassign" | "setField" | "deleteField" | "assignObject" | "unknown";
+  /** Field name for setField/deleteField; undefined = computed/dynamic. */
+  field?: string | undefined;
+  /** Right-hand side for reassign/setField/assignObject. */
+  value?: ts.Expression | undefined;
+  /**
+   * The write sits in a branch/loop that may not run before the use,
+   * so its effect is unioned with the previous state instead of
+   * replacing it.
+   */
+  conditional: boolean;
+}
+
+function missingPayloadFields(): PayloadFields {
+  return { embeds: "missing", files: "missing" };
 }
 
 function unknownPayloadFields(): PayloadFields {
   return { embeds: "unknown", files: "unknown" };
 }
 
-function unionPayloadFieldStates(
-  left: PayloadFieldState,
-  right: PayloadFieldState,
-): PayloadFieldState {
+function unionFieldStates(left: FieldState, right: FieldState): FieldState {
   if (left === "present" || right === "present") {
     return "present";
   }
-  if (left === "absent" && right === "absent") {
-    return "absent";
+  if (left === right) {
+    return left;
   }
+  // absent|missing: one branch explicitly clears the field and the
+  // other does not carry the key, so spreading the result over an
+  // earlier value may or may not clear it — unknown, conservatively.
   return "unknown";
+}
+
+/**
+ * Spread merge for one field: a spread object that is known not to
+ * carry the key (`missing`) leaves the earlier value untouched; any
+ * other state (including `unknown` from a dynamic spread) overwrites.
+ */
+function spreadFieldState(
+  earlier: FieldState,
+  spread: FieldState,
+): FieldState {
+  return spread === "missing" ? earlier : spread;
 }
 
 function unionPayloadFields(
@@ -179,8 +274,8 @@ function unionPayloadFields(
   right: PayloadFields,
 ): PayloadFields {
   return {
-    embeds: unionPayloadFieldStates(left.embeds, right.embeds),
-    files: unionPayloadFieldStates(left.files, right.files),
+    embeds: unionFieldStates(left.embeds, right.embeds),
+    files: unionFieldStates(left.files, right.files),
   };
 }
 
@@ -262,19 +357,12 @@ class PermissionAnalyzer {
   }
 
   #checkCall(call: ts.CallExpression): void {
-    const callee = call.expression;
-    if (
-      !ts.isPropertyAccessExpression(callee) &&
-      !ts.isElementAccessExpression(callee)
-    ) {
+    const target = this.#resolveCallTarget(call);
+    if (target === undefined) {
       return;
     }
-    const method = this.#memberName(callee);
-    if (method === undefined || !KNOWN_METHODS.has(method)) {
-      return;
-    }
-    const receiverClasses = this.#receiverClasses(callee.expression, new Set());
-    if (receiverClasses.size === 0) {
+    const { method, receiverClasses, args } = target;
+    if (!KNOWN_METHODS.has(method) || receiverClasses.size === 0) {
       return;
     }
     // DM message operations need no guild permission and never imply
@@ -293,16 +381,16 @@ class PermissionAnalyzer {
       (receiverClasses.has("GuildMember") ||
         receiverClasses.has("PartialGuildMember"))
     ) {
-      this.#checkMemberEdit(call, call.arguments[0]);
+      this.#checkMemberEdit(call, args[0]);
       return;
     }
     if (method === "edit" && receiverClasses.has("GuildMemberManager")) {
-      this.#checkMemberEdit(call, call.arguments[1]);
+      this.#checkMemberEdit(call, args[1]);
       return;
     }
 
     if (method === "send") {
-      this.#checkSend(call, receiverClasses);
+      this.#checkSend(call, receiverClasses, args);
       return;
     }
     if (method === "reply" && receiverClasses.has("Message")) {
@@ -317,11 +405,11 @@ class PermissionAnalyzer {
             "Replying in a guild channel needs SendMessages and in a thread SendMessagesInThreads; replying in DMs needs neither. Channel permission overwrites can also change the effective permission.",
         }),
       );
-      this.#checkMessageOptions(call, "Message", "reply");
+      this.#checkMessageOptions(call, "Message", "reply", args);
       return;
     }
     if (method === "edit" && receiverClasses.has("Message")) {
-      this.#checkMessageOptions(call, "Message", "edit");
+      this.#checkMessageOptions(call, "Message", "edit", args);
       return;
     }
     if (
@@ -330,12 +418,14 @@ class PermissionAnalyzer {
         receiverClasses.has("GuildTextThreadManager") ||
         receiverClasses.has("GuildForumThreadManager"))
     ) {
-      this.#checkThreadCreate(call, receiverClasses);
+      this.#checkThreadCreate(call, receiverClasses, args);
       return;
     }
 
-    const matched = new Map<string, PermissionRequirement>();
-    let matchedClass = "";
+    const matched = new Map<
+      string,
+      { entry: PermissionRequirement; receiverClass: string }
+    >();
     for (const receiverClass of receiverClasses) {
       for (const candidate of [
         receiverClass,
@@ -343,17 +433,878 @@ class PermissionAnalyzer {
       ]) {
         for (const entry of requirementsFor(candidate, method)) {
           if (!matched.has(entry.ruleId)) {
-            matched.set(entry.ruleId, entry);
-            matchedClass = receiverClass;
+            matched.set(entry.ruleId, { entry, receiverClass });
           }
         }
       }
     }
-    for (const entry of matched.values()) {
+    for (const { entry, receiverClass } of matched.values()) {
       this.#diagnostics.push(
-        this.#diagnostic(call, matchedClass, method, entry),
+        this.#diagnostic(call, receiverClass, method, entry),
       );
     }
+  }
+
+  /**
+   * Resolve a call to the discord.js method it invokes, however the
+   * method value reached the call site: directly (`text.send(...)`),
+   * through a destructured/aliased binding (`const { send } = text;
+   * send(...)`, `const t = text.send; t.call(text, ...)`), or through
+   * `.bind(...)`. Returns undefined when the method's origin is not
+   * statically certain — an unknown receiver, a reassigned alias, or
+   * a `.call(thisArg)` whose receiver cannot be identified.
+   */
+  #resolveCallTarget(call: ts.CallExpression):
+    | {
+        method: string;
+        receiverClasses: Set<string>;
+        args: readonly (ts.Expression | undefined)[];
+      }
+    | undefined {
+    const callee = this.#unwrap(call.expression);
+    if (
+      ts.isPropertyAccessExpression(callee) ||
+      ts.isElementAccessExpression(callee)
+    ) {
+      const member = this.#memberName(callee);
+      if (member === "call" || member === "apply") {
+        const binding = this.#resolveMethodBinding(
+          callee.expression,
+          new Set(),
+        );
+        if (binding === undefined || !KNOWN_METHODS.has(binding.method)) {
+          return undefined;
+        }
+        const receiverClasses = this.#resolveThisArg(
+          binding,
+          call.arguments[0],
+        );
+        if (receiverClasses === undefined) {
+          return undefined;
+        }
+        const rest =
+          member === "call"
+            ? [...call.arguments.slice(1)]
+            : this.#applyArguments(call.arguments[1]);
+        return {
+          method: binding.method,
+          receiverClasses,
+          args: [...binding.presetArgs, ...rest],
+        };
+      }
+      if (member === undefined || !KNOWN_METHODS.has(member)) {
+        return undefined;
+      }
+      const binding = this.#resolveMethodBinding(callee, new Set());
+      if (binding === undefined) {
+        return undefined;
+      }
+      return {
+        method: binding.method,
+        receiverClasses: binding.receiverClasses,
+        args: [...binding.presetArgs, ...call.arguments],
+      };
+    }
+    if (ts.isIdentifier(callee) || ts.isCallExpression(callee)) {
+      // Bare aliased/destructured method, or an inline `.bind(...)`.
+      const binding = this.#resolveMethodBinding(callee, new Set());
+      if (binding === undefined || !KNOWN_METHODS.has(binding.method)) {
+        return undefined;
+      }
+      return {
+        method: binding.method,
+        receiverClasses: binding.receiverClasses,
+        args: [...binding.presetArgs, ...call.arguments],
+      };
+    }
+    return undefined;
+  }
+
+  /** Argument list of a `.apply(thisArg, args)` call, if visible. */
+  #applyArguments(
+    expression: ts.Expression | undefined,
+  ): (ts.Expression | undefined)[] {
+    if (expression === undefined) {
+      return [];
+    }
+    const unwrapped = this.#unwrap(expression);
+    if (ts.isArrayLiteralExpression(unwrapped)) {
+      const args: (ts.Expression | undefined)[] = [];
+      for (const element of unwrapped.elements) {
+        if (ts.isSpreadElement(element)) {
+          args.push(undefined);
+          break;
+        }
+        args.push(element);
+      }
+      return args;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined
+      ) {
+        return this.#applyArguments(declaration.initializer);
+      }
+    }
+    return [undefined];
+  }
+
+  /**
+   * Receiver classes for a `.call(thisArg, ...)` / `.bind(thisArg, ...)`
+   * invocation. The explicit receiver decides the permission, so a
+   * method extracted from a guild channel but called on a DM channel
+   * reports no guild permission. When the receiver expression itself
+   * cannot be classified, it must be provably the object the method
+   * was taken from; otherwise the origin is not certain.
+   */
+  #resolveThisArg(
+    binding: MethodBinding,
+    thisArg: ts.Expression | undefined,
+  ): Set<string> | undefined {
+    if (binding.bound) {
+      return binding.receiverClasses;
+    }
+    if (thisArg === undefined) {
+      return undefined;
+    }
+    const unwrapped = this.#unwrap(thisArg);
+    if (
+      unwrapped.kind === ts.SyntaxKind.NullKeyword ||
+      ts.isVoidExpression(unwrapped) ||
+      (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined")
+    ) {
+      return undefined;
+    }
+    const classes = this.#receiverClasses(thisArg, new Set());
+    if (classes.size > 0) {
+      return classes;
+    }
+    if (
+      binding.receiverExpression !== undefined &&
+      this.#sameReceiverExpression(binding.receiverExpression, thisArg)
+    ) {
+      return binding.receiverClasses;
+    }
+    return undefined;
+  }
+
+  #sameReceiverExpression(
+    left: ts.Expression,
+    right: ts.Expression,
+  ): boolean {
+    const a = this.#unwrap(left);
+    const b = this.#unwrap(right);
+    if (a.kind === ts.SyntaxKind.ThisKeyword) {
+      return b.kind === ts.SyntaxKind.ThisKeyword;
+    }
+    if (ts.isIdentifier(a) && ts.isIdentifier(b)) {
+      const declaration = this.#resolveDeclaration(a);
+      return (
+        declaration !== undefined &&
+        declaration === this.#resolveDeclaration(b)
+      );
+    }
+    if (
+      (ts.isPropertyAccessExpression(a) ||
+        ts.isElementAccessExpression(a)) &&
+      (ts.isPropertyAccessExpression(b) || ts.isElementAccessExpression(b))
+    ) {
+      const name = this.#memberName(a);
+      return (
+        name !== undefined &&
+        name === this.#memberName(b) &&
+        this.#sameReceiverExpression(a.expression, b.expression)
+      );
+    }
+    return false;
+  }
+
+  /** Whether any of these classes has a catalogue/special rule for the method. */
+  #methodRelevantToClasses(
+    method: string,
+    classes: Set<string>,
+  ): boolean {
+    for (const receiverClass of classes) {
+      if (method === "send") {
+        if (
+          GUILD_TEXT_SENDERS.has(receiverClass) ||
+          THREAD_SENDERS.has(receiverClass) ||
+          DM_SENDERS.has(receiverClass) ||
+          receiverClass === "TextBasedChannel" ||
+          receiverClass === "GuildTextBasedChannel" ||
+          receiverClass === "SendableChannels"
+        ) {
+          return true;
+        }
+      }
+      if (method === "reply" && receiverClass === "Message") {
+        return true;
+      }
+      if (
+        method === "edit" &&
+        (receiverClass === "GuildMember" ||
+          receiverClass === "PartialGuildMember" ||
+          receiverClass === "GuildMemberManager" ||
+          receiverClass === "Message")
+      ) {
+        return true;
+      }
+      if (
+        method === "create" &&
+        (receiverClass === "ThreadManager" ||
+          receiverClass === "GuildTextThreadManager" ||
+          receiverClass === "GuildForumThreadManager")
+      ) {
+        return true;
+      }
+      for (const candidate of [
+        receiverClass,
+        ...(CLASS_PARENTS[receiverClass] ?? []),
+      ]) {
+        if (requirementsFor(candidate, method).length > 0) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
+   * Trace a method value back to its receiver. The expression node
+   * itself is the reference point for reassignment timing: an alias
+   * reassigned (or possibly reassigned) before this occurrence does
+   * not have a certain origin.
+   */
+  #resolveMethodBinding(
+    expression: ts.Expression,
+    visited: Set<string>,
+  ): MethodBinding | undefined {
+    const unwrapped = this.#unwrap(expression);
+
+    if (
+      ts.isConditionalExpression(unwrapped) ||
+      (ts.isBinaryExpression(unwrapped) &&
+        (unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+          unwrapped.operatorToken.kind ===
+            ts.SyntaxKind.QuestionQuestionToken))
+    ) {
+      const left = this.#resolveMethodBinding(
+        ts.isConditionalExpression(unwrapped)
+          ? unwrapped.whenTrue
+          : unwrapped.left,
+        visited,
+      );
+      const right = this.#resolveMethodBinding(
+        ts.isConditionalExpression(unwrapped)
+          ? unwrapped.whenFalse
+          : unwrapped.right,
+        visited,
+      );
+      if (
+        left === undefined ||
+        right === undefined ||
+        left.method !== right.method ||
+        left.bound !== right.bound ||
+        left.presetArgs.length !== 0 ||
+        right.presetArgs.length !== 0
+      ) {
+        return undefined;
+      }
+      return {
+        method: left.method,
+        receiverClasses: new Set([
+          ...left.receiverClasses,
+          ...right.receiverClasses,
+        ]),
+        presetArgs: [],
+        bound: left.bound,
+      };
+    }
+
+    if (ts.isCallExpression(unwrapped)) {
+      // `receiver.method.bind(receiver, ...preset)`
+      const callee = this.#unwrap(unwrapped.expression);
+      if (
+        (!ts.isPropertyAccessExpression(callee) &&
+          !ts.isElementAccessExpression(callee)) ||
+        this.#memberName(callee) !== "bind"
+      ) {
+        return undefined;
+      }
+      const base = this.#resolveMethodBinding(callee.expression, visited);
+      if (base === undefined) {
+        return undefined;
+      }
+      const receiverClasses = this.#resolveThisArg(
+        base,
+        unwrapped.arguments[0],
+      );
+      if (receiverClasses === undefined) {
+        return undefined;
+      }
+      const thisArg = unwrapped.arguments[0];
+      return {
+        method: base.method,
+        receiverClasses,
+        ...(thisArg !== undefined ? { receiverExpression: thisArg } : {}),
+        presetArgs: [...base.presetArgs, ...unwrapped.arguments.slice(1)],
+        bound: true,
+      };
+    }
+
+    if (
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
+      const method = this.#memberName(unwrapped);
+      if (method === undefined) {
+        return undefined;
+      }
+      const receiverClasses = this.#receiverClasses(
+        unwrapped.expression,
+        new Set(),
+      );
+      if (
+        receiverClasses.size > 0 &&
+        this.#methodRelevantToClasses(method, receiverClasses)
+      ) {
+        return {
+          method,
+          receiverClasses,
+          receiverExpression: unwrapped.expression,
+          presetArgs: [],
+          bound: false,
+        };
+      }
+      // A property holding an extracted method:
+      // `const handlers = { send: text.send }; handlers.send(...)`.
+      const declaration = this.#resolvePropertyDeclaration(unwrapped);
+      if (declaration !== undefined) {
+        const key = `method-binding:${this.#nodeKey(declaration)}`;
+        if (!visited.has(key)) {
+          visited.add(key);
+          try {
+            const initializer = this.#declarationInitializer(declaration);
+            if (initializer !== undefined) {
+              const aliased = this.#resolveMethodBinding(
+                initializer,
+                visited,
+              );
+              if (aliased !== undefined) {
+                return aliased;
+              }
+            }
+          } finally {
+            visited.delete(key);
+          }
+        }
+      }
+      if (receiverClasses.size === 0) {
+        return undefined;
+      }
+      return {
+        method,
+        receiverClasses,
+        receiverExpression: unwrapped.expression,
+        presetArgs: [],
+        bound: false,
+      };
+    }
+
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (declaration === undefined) {
+        return undefined;
+      }
+      const key = `method-binding:${this.#nodeKey(declaration)}:${unwrapped.pos}`;
+      if (visited.has(key)) {
+        return undefined;
+      }
+      if (
+        !ts.isVariableDeclaration(declaration) &&
+        !ts.isBindingElement(declaration) &&
+        !ts.isParameter(declaration)
+      ) {
+        return undefined;
+      }
+      visited.add(key);
+      try {
+        const assignment = this.#latestAssignment(declaration, unwrapped);
+        if (assignment.kind === "uncertain") {
+          return undefined;
+        }
+        if (assignment.kind === "value") {
+          return this.#resolveMethodBinding(assignment.value, visited);
+        }
+        if (ts.isBindingElement(declaration)) {
+          if (declaration.initializer !== undefined) {
+            // `const { send = fallback } = text` may not be text.send.
+            return undefined;
+          }
+          const method = this.#propertyName(
+            declaration.propertyName ?? declaration.name,
+          );
+          if (method === undefined) {
+            return undefined;
+          }
+          const receiverClasses = this.#bindingOwnerClasses(declaration);
+          if (
+            receiverClasses.size > 0 &&
+            this.#methodRelevantToClasses(method, receiverClasses)
+          ) {
+            const owner = this.#bindingOwnerExpression(declaration);
+            return {
+              method,
+              receiverClasses,
+              ...(owner !== undefined
+                ? { receiverExpression: owner }
+                : {}),
+              presetArgs: [],
+              bound: false,
+            };
+          }
+          // `const { send } = handlers` where handlers.send is itself
+          // an extracted method.
+          const owner = this.#bindingOwnerExpression(declaration);
+          if (owner !== undefined) {
+            const propertyDeclaration =
+              this.#findOwnerPropertyDeclaration(owner, method);
+            const initializer =
+              propertyDeclaration === undefined
+                ? undefined
+                : this.#declarationInitializer(propertyDeclaration);
+            if (initializer !== undefined) {
+              return this.#resolveMethodBinding(initializer, visited);
+            }
+          }
+          return undefined;
+        }
+        if (ts.isVariableDeclaration(declaration)) {
+          const fromInitializer =
+            declaration.initializer === undefined
+              ? undefined
+              : this.#resolveMethodBinding(declaration.initializer, visited);
+          return fromInitializer ?? this.#methodBindingFromAnnotation(declaration);
+        }
+        if (ts.isParameter(declaration)) {
+          return this.#methodBindingFromAnnotation(declaration);
+        }
+        return undefined;
+      } finally {
+        visited.delete(key);
+      }
+    }
+
+    return undefined;
+  }
+
+  /**
+   * Method binding from an explicit annotation:
+   * `send: TextChannel["send"]` or `send: typeof text.send`.
+   */
+  #methodBindingFromAnnotation(
+    declaration: ts.VariableDeclaration | ts.ParameterDeclaration,
+  ): MethodBinding | undefined {
+    const typeNode = declaration.type;
+    if (typeNode === undefined) {
+      return undefined;
+    }
+    if (ts.isIndexedAccessTypeNode(typeNode)) {
+      const index = typeNode.indexType;
+      if (
+        ts.isLiteralTypeNode(index) &&
+        (ts.isStringLiteral(index.literal) ||
+          ts.isNoSubstitutionTemplateLiteral(index.literal))
+      ) {
+        const receiverClasses = this.#classesFromTypeNode(typeNode.objectType);
+        if (receiverClasses.size > 0) {
+          return {
+            method: index.literal.text,
+            receiverClasses,
+            presetArgs: [],
+            bound: false,
+          };
+        }
+      }
+      return undefined;
+    }
+    if (
+      ts.isTypeQueryNode(typeNode) &&
+      ts.isQualifiedName(typeNode.exprName)
+    ) {
+      const receiver = typeNode.exprName.left;
+      const receiverClasses = ts.isIdentifier(receiver)
+        ? this.#receiverClasses(receiver, new Set())
+        : new Set<string>();
+      if (receiverClasses.size > 0) {
+        return {
+          method: typeNode.exprName.right.text,
+          receiverClasses,
+          ...(ts.isIdentifier(receiver)
+            ? { receiverExpression: receiver }
+            : {}),
+          presetArgs: [],
+          bound: false,
+        };
+      }
+    }
+    return undefined;
+  }
+
+  #declarationInitializer(
+    declaration: ts.Declaration,
+  ): ts.Expression | undefined {
+    if (
+      ts.isVariableDeclaration(declaration) ||
+      ts.isPropertyDeclaration(declaration) ||
+      ts.isPropertyAssignment(declaration) ||
+      ts.isParameter(declaration)
+    ) {
+      return declaration.initializer;
+    }
+    if (ts.isShorthandPropertyAssignment(declaration)) {
+      return declaration.name;
+    }
+    return undefined;
+  }
+
+  /** Expression a destructured binding was taken from, if a variable/parameter. */
+  #bindingOwnerExpression(
+    declaration: ts.BindingElement,
+  ): ts.Expression | undefined {
+    const pattern = declaration.parent;
+    const owner = pattern.parent;
+    if (
+      (ts.isVariableDeclaration(owner) || ts.isParameter(owner)) &&
+      owner.initializer !== undefined
+    ) {
+      return owner.initializer;
+    }
+    return undefined;
+  }
+
+  /** Receiver classes of the object a destructured binding came from. */
+  #bindingOwnerClasses(declaration: ts.BindingElement): Set<string> {
+    const pattern = declaration.parent;
+    const owner = pattern.parent;
+    if (ts.isVariableDeclaration(owner) || ts.isParameter(owner)) {
+      const annotated = this.#classesFromAnnotation(owner);
+      if (annotated.size > 0) {
+        return annotated;
+      }
+      return owner.initializer === undefined
+        ? new Set()
+        : this.#receiverClasses(owner.initializer, new Set());
+    }
+    if (ts.isBindingElement(owner)) {
+      // `const { member: { timeout } } = interaction`
+      const propertyName = this.#propertyName(
+        owner.propertyName ?? owner.name,
+      );
+      if (propertyName === undefined) {
+        return new Set();
+      }
+      return this.#mapPropertyClasses(
+        this.#bindingOwnerClasses(owner),
+        propertyName,
+      );
+    }
+    return new Set();
+  }
+
+  #findOwnerPropertyDeclaration(
+    owner: ts.Expression,
+    method: string,
+  ): ts.Declaration | undefined {
+    const unwrapped = this.#unwrap(owner);
+    if (ts.isObjectLiteralExpression(unwrapped)) {
+      return unwrapped.properties.find(
+        (property) => this.#propertyName(property.name) === method,
+      );
+    }
+    if (
+      ts.isIdentifier(unwrapped) ||
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
+      const ownerDeclaration = ts.isIdentifier(unwrapped)
+        ? this.#resolveDeclaration(unwrapped)
+        : this.#resolvePropertyDeclaration(unwrapped);
+      if (ownerDeclaration !== undefined) {
+        return this.#findPropertyDeclaration(
+          ownerDeclaration,
+          method,
+          new Set(),
+        );
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * Latest unconditional assignment to a variable before a use, for
+   * deciding whether an aliased method still has its original origin.
+   * Assignments in other functions, in branches, or in a loop shared
+   * with the use make the origin uncertain.
+   */
+  #latestAssignment(
+    declaration: ts.Declaration,
+    use: ts.Node,
+  ):
+    | { kind: "none" }
+    | { kind: "value"; value: ts.Expression }
+    | { kind: "uncertain" } {
+    const nameNode = (
+      "name" in declaration ? declaration.name : undefined
+    ) as ts.Node | undefined;
+    if (nameNode === undefined || !ts.isIdentifier(nameNode)) {
+      return { kind: "uncertain" };
+    }
+    const name = nameNode.text;
+    // A const binding cannot be reassigned, so its origin is the
+    // initializer/destructuring itself; no scan needed.
+    const declarationList = ts.isVariableDeclaration(declaration)
+      ? declaration.parent
+      : ts.isBindingElement(declaration) &&
+          ts.isVariableDeclaration(declaration.parent.parent)
+        ? declaration.parent.parent.parent
+        : undefined;
+    if (
+      declarationList !== undefined &&
+      ts.isVariableDeclarationList(declarationList) &&
+      (declarationList.flags & ts.NodeFlags.Const) !== 0
+    ) {
+      return { kind: "none" };
+    }
+    if (declaration.getSourceFile() !== use.getSourceFile()) {
+      // An imported let alias may have been reassigned in its own
+      // module; only the const case above has a certain origin.
+      return { kind: "uncertain" };
+    }
+    let latest: ts.Expression | undefined;
+    let latestPos = -1;
+    let uncertain = false;
+    const visit = (node: ts.Node): void => {
+      if (uncertain) {
+        return;
+      }
+      let assigned: ts.Node | undefined;
+      let value: ts.Expression | undefined;
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        assigned = node.left;
+        if (node.operatorToken.kind === ts.SyntaxKind.EqualsToken) {
+          value = node.right;
+        }
+      } else if (
+        (ts.isPrefixUnaryExpression(node) ||
+          ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken)
+      ) {
+        assigned = node.operand;
+      }
+      if (assigned !== undefined) {
+        const targets = this.#assignmentTargets(assigned, name, declaration);
+        if (targets) {
+          const scope = this.#enclosingScope(node);
+          const inFlowScope =
+            scope === undefined || this.#isAncestor(scope, use);
+          if (!inFlowScope) {
+            // A write inside another function may run before the use.
+            uncertain = true;
+            return;
+          }
+          if (node.pos < use.pos) {
+            if (
+              value === undefined ||
+              !ts.isIdentifier(assigned) ||
+              this.#isConditionalWrite(node, use)
+            ) {
+              uncertain = true;
+              return;
+            }
+            if (node.pos > latestPos) {
+              latestPos = node.pos;
+              latest = value;
+            }
+          } else if (
+            this.#sharesLoop(node, use) ||
+            scope !== this.#enclosingScope(use)
+          ) {
+            // A later write in the same loop changes the next
+            // iteration, and a later write in an enclosing scope may
+            // run before this deferred use is invoked.
+            uncertain = true;
+            return;
+          }
+        }
+      }
+      node.forEachChild(visit);
+    };
+    visit(use.getSourceFile());
+    if (uncertain) {
+      return { kind: "uncertain" };
+    }
+    return latest === undefined
+      ? { kind: "none" }
+      : { kind: "value", value: latest };
+  }
+
+  /** Whether an assignment target writes the given declaration. */
+  #assignmentTargets(
+    target: ts.Node,
+    name: string,
+    declaration: ts.Declaration,
+  ): boolean {
+    if (ts.isIdentifier(target)) {
+      return (
+        target.text === name &&
+        this.#resolveDeclaration(target) === declaration
+      );
+    }
+    let found = false;
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isIdentifier(node) &&
+        node.text === name &&
+        this.#resolveDeclaration(node) === declaration
+      ) {
+        found = true;
+        return;
+      }
+      node.forEachChild(visit);
+    };
+    visit(target);
+    return found;
+  }
+
+  /** Nearest function-like (or static block) containing a node. */
+  #enclosingScope(node: ts.Node): ts.Node | undefined {
+    let current: ts.Node | undefined = node.parent;
+    while (current !== undefined) {
+      if (
+        ts.isFunctionDeclaration(current) ||
+        ts.isFunctionExpression(current) ||
+        ts.isArrowFunction(current) ||
+        ts.isMethodDeclaration(current) ||
+        ts.isGetAccessorDeclaration(current) ||
+        ts.isSetAccessorDeclaration(current) ||
+        ts.isConstructorDeclaration(current) ||
+        ts.isClassStaticBlockDeclaration(current)
+      ) {
+        return current;
+      }
+      current = current.parent;
+    }
+    return undefined;
+  }
+
+  #isAncestor(ancestor: ts.Node, node: ts.Node): boolean {
+    let current: ts.Node | undefined = node;
+    while (current !== undefined) {
+      if (current === ancestor) {
+        return true;
+      }
+      current = current.parent;
+    }
+    return false;
+  }
+
+  #sharesLoop(left: ts.Node, right: ts.Node): boolean {
+    let current: ts.Node | undefined = left.parent;
+    while (current !== undefined) {
+      if (
+        (ts.isForStatement(current) ||
+          ts.isForInStatement(current) ||
+          ts.isForOfStatement(current) ||
+          ts.isWhileStatement(current) ||
+          ts.isDoStatement(current)) &&
+        this.#isAncestor(current, right)
+      ) {
+        return true;
+      }
+      current = current.parent;
+    }
+    return false;
+  }
+
+  /**
+   * Whether a write may not have run by the time the use executes:
+   * it sits in a branch, loop body, switch case, catch block, or
+   * short-circuit side that does not also contain the use. A write
+   * and use in the same branch, write first, is unconditional.
+   */
+  #isConditionalWrite(write: ts.Node, use: ts.Node): boolean {
+    // Walk from the write up to (but not past) the use's scope,
+    // checking each branching ancestor.
+    let child: ts.Node = write;
+    let current: ts.Node | undefined = write.parent;
+    const useScope = this.#enclosingScope(use);
+    while (current !== undefined) {
+      const branch = this.#branchChild(current, child);
+      if (branch !== undefined && !this.#isAncestor(branch, use)) {
+        return true;
+      }
+      if (current === useScope) {
+        break;
+      }
+      child = current;
+      current = current.parent;
+    }
+    return false;
+  }
+
+  /**
+   * If `child` sits in a conditionally executed part of `parent`,
+   * return that part; otherwise undefined.
+   */
+  #branchChild(parent: ts.Node, child: ts.Node): ts.Node | undefined {
+    if (ts.isIfStatement(parent)) {
+      if (child === parent.thenStatement || child === parent.elseStatement) {
+        return child;
+      }
+      return undefined;
+    }
+    if (
+      ts.isForStatement(parent) ||
+      ts.isForInStatement(parent) ||
+      ts.isForOfStatement(parent) ||
+      ts.isWhileStatement(parent) ||
+      ts.isDoStatement(parent)
+    ) {
+      return child === parent.statement ? child : undefined;
+    }
+    if (ts.isConditionalExpression(parent)) {
+      return child === parent.whenTrue || child === parent.whenFalse
+        ? child
+        : undefined;
+    }
+    if (
+      ts.isBinaryExpression(parent) &&
+      (parent.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken ||
+        parent.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        parent.operatorToken.kind ===
+          ts.SyntaxKind.QuestionQuestionToken)
+    ) {
+      return child === parent.right ? child : undefined;
+    }
+    if (ts.isCaseClause(parent) || ts.isDefaultClause(parent)) {
+      return parent;
+    }
+    if (ts.isTryStatement(parent)) {
+      return child === parent.tryBlock ? child : undefined;
+    }
+    if (ts.isCatchClause(parent)) {
+      return child === parent.block ? child : undefined;
+    }
+    return undefined;
   }
 
   #memberName(
@@ -362,17 +1313,47 @@ class PermissionAnalyzer {
     if (ts.isPropertyAccessExpression(expression)) {
       return expression.name.text;
     }
-    const argument = this.#unwrap(expression.argumentExpression);
-    return ts.isStringLiteral(argument) ||
-      ts.isNoSubstitutionTemplateLiteral(argument)
-      ? argument.text
-      : undefined;
+    return this.#constantString(expression.argumentExpression);
+  }
+
+  /**
+   * Statically constant string value of an expression: a string
+   * literal, or an identifier bound by `const k = "roles"` (including
+   * `as const`). A `let` binding is not constant, since it may have
+   * been reassigned by the time the key is used.
+   */
+  #constantString(expression: ts.Expression): string | undefined {
+    const unwrapped = this.#unwrap(expression);
+    if (
+      ts.isStringLiteral(unwrapped) ||
+      ts.isNoSubstitutionTemplateLiteral(unwrapped)
+    ) {
+      return unwrapped.text;
+    }
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (
+        declaration !== undefined &&
+        ts.isVariableDeclaration(declaration) &&
+        declaration.initializer !== undefined &&
+        ts.isVariableDeclarationList(declaration.parent) &&
+        (declaration.parent.flags & ts.NodeFlags.Const) !== 0
+      ) {
+        return this.#constantString(declaration.initializer);
+      }
+    }
+    return undefined;
   }
 
   /**
    * GuildMember.edit is argument-sensitive: each option field maps to
    * a different permission. Only statically visible fields are
-   * reported; a dynamic options object stays unknown.
+   * reported; a dynamic options object stays unknown. A field set to
+   * `undefined` is absent (discord.js ignores it), conditional
+   * options report the fields of both branches, and mutations or
+   * reassignments of an options variable are followed with the same
+   * timing rules as message payloads: writes after the edit, or in
+   * other functions, do not affect it.
    */
   #checkMemberEdit(
     call: ts.CallExpression,
@@ -381,10 +1362,12 @@ class PermissionAnalyzer {
     if (optionsArgument === undefined) {
       return;
     }
-    const fields = this.#objectFieldNames(optionsArgument, new Set());
-    if (fields === undefined) {
-      return;
-    }
+    const options = this.#memberOptions(
+      optionsArgument,
+      new Map(),
+      new Set(),
+      undefined,
+    );
     const fieldPermissions: Record<
       string,
       { ruleId: string; permission: string; confidence: "high" | "medium"; caveat: string }
@@ -430,64 +1413,702 @@ class PermissionAnalyzer {
         caveat: "Server-deafening a member needs DeafenMembers.",
       },
     };
-    for (const field of fields) {
-      const entry = fieldPermissions[field];
-      if (entry === undefined) {
+    for (const field of MEMBER_EDIT_FIELDS) {
+      const info = options.fields.get(field);
+      if (info === undefined || info.state !== "present") {
         continue;
       }
+      const entry = fieldPermissions[field] as {
+        ruleId: string;
+        permission: string;
+        confidence: "high" | "medium";
+        caveat: string;
+      };
       this.#diagnostics.push(
         this.#diagnostic(call, "GuildMember", "edit", {
           ruleId: entry.ruleId,
           receiverClasses: ["GuildMember"],
           method: "edit",
           requiredAnyOf: [entry.permission],
-          confidence: entry.confidence,
+          // A dynamic spread after the static field may overwrite it
+          // with undefined, so it is no longer a certain requirement.
+          confidence: info.downgraded ? "medium" : entry.confidence,
           caveat: entry.caveat,
         }),
       );
     }
   }
 
-  /** Statically visible field names of an options object, if any. */
-  #objectFieldNames(
+  /**
+   * Tracked fields of a GuildMember.edit options expression as of a
+   * use site (`asOf`, defaulting to the expression itself). Alias
+   * expressions (identifier, conditional of identifiers) propagate
+   * the use site, so mutations of the aliased object before the edit
+   * are seen; object literals and spreads are evaluated where they
+   * are written, since they copy at that point.
+   */
+  #memberOptions(
     expression: ts.Expression,
+    context: PayloadContext,
     visited: Set<string>,
-  ): Set<string> | undefined {
+    asOf: ts.Node | undefined,
+  ): MemberOptions {
     const unwrapped = this.#unwrap(expression);
+
     if (ts.isObjectLiteralExpression(unwrapped)) {
-      const fields = new Set<string>();
+      const options: MemberOptions = { fields: new Map(), dynamic: false };
       for (const property of unwrapped.properties) {
         if (ts.isSpreadAssignment(property)) {
-          const spread = this.#objectFieldNames(property.expression, visited);
-          if (spread !== undefined) {
-            for (const field of spread) {
-              fields.add(field);
-            }
-          }
+          const spread = this.#memberOptions(
+            property.expression,
+            context,
+            visited,
+            undefined,
+          );
+          this.#spreadMemberOptions(options, spread);
           continue;
         }
         const name = this.#propertyName(property.name);
-        if (name !== undefined) {
-          fields.add(name);
+        if (name === undefined) {
+          // A computed key could set any field, including to undefined.
+          this.#downgradeMemberFields(options);
+          options.dynamic = true;
+          continue;
+        }
+        if (!(MEMBER_EDIT_FIELDS as readonly string[]).includes(name)) {
+          continue;
+        }
+        let state: FieldState = "present";
+        if (ts.isPropertyAssignment(property)) {
+          state = this.#memberFieldValueState(
+            property.initializer,
+            context,
+            visited,
+          );
+        } else if (ts.isShorthandPropertyAssignment(property)) {
+          state = this.#memberFieldValueState(
+            property.name,
+            context,
+            visited,
+          );
+        }
+        options.fields.set(name, { state, downgraded: false });
+      }
+      return options;
+    }
+
+    if (ts.isIdentifier(unwrapped)) {
+      const declaration = this.#resolveDeclaration(unwrapped);
+      if (declaration === undefined) {
+        return { fields: new Map(), dynamic: true };
+      }
+      const use = asOf ?? unwrapped;
+      const substituted = context.get(this.#nodeKey(declaration));
+      if (substituted !== undefined) {
+        const initial = this.#memberOptions(
+          substituted.expression,
+          substituted.context,
+          visited,
+          undefined,
+        );
+        return this.#applyMemberMutations(
+          declaration,
+          use,
+          initial,
+          context,
+          visited,
+        );
+      }
+      return this.#memberOptionsFromDeclaration(
+        declaration,
+        context,
+        visited,
+        use,
+      );
+    }
+
+    if (
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
+      const declaration = this.#resolvePropertyDeclaration(unwrapped);
+      if (declaration !== undefined) {
+        return this.#memberOptionsFromDeclaration(
+          declaration,
+          context,
+          visited,
+          asOf ?? unwrapped,
+        );
+      }
+      return { fields: new Map(), dynamic: true };
+    }
+
+    if (ts.isConditionalExpression(unwrapped)) {
+      return this.#unionMemberOptions(
+        this.#memberOptions(unwrapped.whenTrue, context, visited, asOf),
+        this.#memberOptions(unwrapped.whenFalse, context, visited, asOf),
+      );
+    }
+
+    if (
+      ts.isBinaryExpression(unwrapped) &&
+      (unwrapped.operatorToken.kind === ts.SyntaxKind.BarBarToken ||
+        unwrapped.operatorToken.kind === ts.SyntaxKind.QuestionQuestionToken ||
+        unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
+    ) {
+      return this.#unionMemberOptions(
+        this.#memberOptions(unwrapped.left, context, visited, asOf),
+        this.#memberOptions(unwrapped.right, context, visited, asOf),
+      );
+    }
+
+    if (ts.isCallExpression(unwrapped)) {
+      const callable = this.#resolveCallable(unwrapped.expression, visited);
+      if (callable !== undefined) {
+        return this.#memberOptionsFromCallable(
+          callable,
+          unwrapped,
+          context,
+          visited,
+        );
+      }
+    }
+
+    return { fields: new Map(), dynamic: true };
+  }
+
+  #memberOptionsFromDeclaration(
+    declaration: ts.Declaration,
+    context: PayloadContext,
+    visited: Set<string>,
+    use: ts.Node,
+  ): MemberOptions {
+    const key = `member-options:${this.#nodeKey(declaration)}:${use.pos}`;
+    if (visited.has(key)) {
+      return { fields: new Map(), dynamic: true };
+    }
+    visited.add(key);
+    try {
+      let initial: MemberOptions = { fields: new Map(), dynamic: true };
+      const initializer = this.#declarationInitializer(declaration);
+      if (initializer !== undefined) {
+        initial = this.#memberOptions(initializer, context, visited, use);
+      } else if (ts.isGetAccessorDeclaration(declaration)) {
+        initial = this.#memberOptionsFromFunctionBody(
+          declaration,
+          new Map(),
+          visited,
+        );
+      } else if (ts.isBindingElement(declaration)) {
+        const owner = this.#bindingOwnerExpression(declaration);
+        const propertyName = this.#propertyName(
+          declaration.propertyName ?? declaration.name,
+        );
+        if (owner !== undefined && propertyName !== undefined) {
+          const nested = this.#findOwnerPropertyDeclaration(
+            owner,
+            propertyName,
+          );
+          if (nested !== undefined) {
+            initial = this.#memberOptionsFromDeclaration(
+              nested,
+              context,
+              visited,
+              use,
+            );
+          }
         }
       }
-      return fields;
+      if (
+        ts.isVariableDeclaration(declaration) ||
+        ts.isBindingElement(declaration) ||
+        ts.isParameter(declaration)
+      ) {
+        return this.#applyMemberMutations(
+          declaration,
+          use,
+          initial,
+          context,
+          visited,
+        );
+      }
+      return initial;
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #applyMemberMutations(
+    declaration: ts.Declaration,
+    use: ts.Node,
+    initial: MemberOptions,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): MemberOptions {
+    return this.#applyVariableMutations(
+      declaration,
+      use,
+      initial,
+      (value, kind) =>
+        this.#memberOptions(
+          value,
+          context,
+          visited,
+          kind === "reassign" ? use : undefined,
+        ),
+      (state, field, value) =>
+        this.#setMemberField(state, field, value, context, visited),
+      (state, field) => this.#deleteMemberField(state, field),
+      (state, spread) => {
+        const merged = this.#cloneMemberOptions(state);
+        this.#spreadMemberOptions(merged, spread);
+        return merged;
+      },
+      (left, right) => this.#unionMemberOptions(left, right),
+      () => ({ fields: new Map(), dynamic: true }),
+    );
+  }
+
+  #memberOptionsFromCallable(
+    callable: PayloadCallable,
+    call: ts.CallExpression,
+    callerContext: PayloadContext,
+    visited: Set<string>,
+  ): MemberOptions {
+    const key = `member-callable:${this.#nodeKey(callable)}`;
+    if (visited.has(key)) {
+      return { fields: new Map(), dynamic: true };
+    }
+    const context = new Map<string, PayloadSubstitution>();
+    callable.parameters.forEach((parameter, index) => {
+      const argument = call.arguments[index];
+      if (argument !== undefined && ts.isIdentifier(parameter.name)) {
+        const declaration = this.#resolveDeclaration(parameter.name) ?? parameter;
+        context.set(this.#nodeKey(declaration), {
+          expression: argument,
+          context: callerContext,
+        });
+      }
+    });
+    visited.add(key);
+    try {
+      return this.#memberOptionsFromFunctionBody(callable, context, visited);
+    } finally {
+      visited.delete(key);
+    }
+  }
+
+  #memberOptionsFromFunctionBody(
+    callable: PayloadCallable | ts.GetAccessorDeclaration,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): MemberOptions {
+    const body = callable.body;
+    if (body === undefined) {
+      return { fields: new Map(), dynamic: true };
+    }
+    if (!ts.isBlock(body)) {
+      return this.#memberOptions(body, context, visited, undefined);
+    }
+    const returns: ts.Expression[] = [];
+    const collect = (node: ts.Node): void => {
+      if (node !== body && isNestedFunctionBoundary(node)) {
+        return;
+      }
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        returns.push(node.expression);
+        return;
+      }
+      node.forEachChild(collect);
+    };
+    collect(body);
+    if (returns.length === 0) {
+      return { fields: new Map(), dynamic: true };
+    }
+    return returns
+      .map((expression) =>
+        this.#memberOptions(expression, context, visited, undefined),
+      )
+      .reduce((left, right) => this.#unionMemberOptions(left, right));
+  }
+
+  /** `undefined` (and only `undefined`) makes an edit field absent. */
+  #memberFieldValueState(
+    expression: ts.Expression,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): FieldState {
+    const unwrapped = this.#unwrap(expression);
+    if (
+      ts.isVoidExpression(unwrapped) ||
+      (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined")
+    ) {
+      return "absent";
     }
     if (ts.isIdentifier(unwrapped)) {
       const declaration = this.#resolveDeclaration(unwrapped);
-      if (
-        declaration !== undefined &&
-        ts.isVariableDeclaration(declaration) &&
-        declaration.initializer !== undefined
-      ) {
-        const key = this.#nodeKey(declaration);
-        if (!visited.has(key)) {
-          visited.add(key);
-          return this.#objectFieldNames(declaration.initializer, visited);
+      if (declaration !== undefined) {
+        const substituted = context.get(this.#nodeKey(declaration));
+        if (substituted !== undefined) {
+          return this.#memberFieldValueState(
+            substituted.expression,
+            substituted.context,
+            visited,
+          );
+        }
+        if (
+          ts.isVariableDeclaration(declaration) &&
+          declaration.initializer !== undefined
+        ) {
+          const key = `member-field:${this.#nodeKey(declaration)}`;
+          if (!visited.has(key)) {
+            visited.add(key);
+            try {
+              return this.#memberFieldValueState(
+                declaration.initializer,
+                context,
+                visited,
+              );
+            } finally {
+              visited.delete(key);
+            }
+          }
         }
       }
     }
-    return undefined;
+    if (ts.isConditionalExpression(unwrapped)) {
+      return unionFieldStates(
+        this.#memberFieldValueState(unwrapped.whenTrue, context, visited),
+        this.#memberFieldValueState(unwrapped.whenFalse, context, visited),
+      );
+    }
+    return "present";
+  }
+
+  #cloneMemberOptions(options: MemberOptions): MemberOptions {
+    return {
+      fields: new Map(
+        [...options.fields].map(([field, info]) => [field, { ...info }]),
+      ),
+      dynamic: options.dynamic,
+    };
+  }
+
+  #downgradeMemberFields(options: MemberOptions): void {
+    for (const info of options.fields.values()) {
+      if (info.state === "present") {
+        info.downgraded = true;
+      }
+    }
+  }
+
+  /**
+   * Spread `spread` over `options` in place. Known fields overwrite
+   * (a known object without the key leaves the earlier field alone);
+   * a dynamic spread may overwrite any earlier static field with
+   * `undefined`, so those fields lose high confidence.
+   */
+  #spreadMemberOptions(options: MemberOptions, spread: MemberOptions): void {
+    if (spread.dynamic) {
+      this.#downgradeMemberFields(options);
+      options.dynamic = true;
+    }
+    for (const [field, info] of spread.fields) {
+      if (info.state === "missing") {
+        continue;
+      }
+      options.fields.set(field, { ...info });
+    }
+  }
+
+  #unionMemberOptions(
+    left: MemberOptions,
+    right: MemberOptions,
+  ): MemberOptions {
+    const fields = new Map<string, MemberFieldInfo>();
+    for (const field of MEMBER_EDIT_FIELDS) {
+      const a = left.fields.get(field);
+      const b = right.fields.get(field);
+      if (a === undefined && b === undefined) {
+        continue;
+      }
+      const state = unionFieldStates(
+        a?.state ?? "missing",
+        b?.state ?? "missing",
+      );
+      const downgraded =
+        state === "present" &&
+        ((a?.state === "present" && a.downgraded) ||
+          (b?.state === "present" && b.downgraded) ||
+          a?.state === "unknown" ||
+          b?.state === "unknown");
+      fields.set(field, { state, downgraded });
+    }
+    return { fields, dynamic: left.dynamic || right.dynamic };
+  }
+
+  #setMemberField(
+    options: MemberOptions,
+    field: string | undefined,
+    value: ts.Expression,
+    context: PayloadContext,
+    visited: Set<string>,
+  ): MemberOptions {
+    const next = this.#cloneMemberOptions(options);
+    if (field === undefined) {
+      this.#downgradeMemberFields(next);
+      next.dynamic = true;
+      return next;
+    }
+    if ((MEMBER_EDIT_FIELDS as readonly string[]).includes(field)) {
+      next.fields.set(field, {
+        state: this.#memberFieldValueState(value, context, visited),
+        downgraded: false,
+      });
+    }
+    return next;
+  }
+
+  #deleteMemberField(
+    options: MemberOptions,
+    field: string | undefined,
+  ): MemberOptions {
+    const next = this.#cloneMemberOptions(options);
+    if (field === undefined) {
+      this.#downgradeMemberFields(next);
+      next.dynamic = true;
+      return next;
+    }
+    if ((MEMBER_EDIT_FIELDS as readonly string[]).includes(field)) {
+      next.fields.set(field, { state: "missing", downgraded: false });
+    }
+    return next;
+  }
+
+  /**
+   * Apply the writes to a tracked variable that can affect a use:
+   * reassignments, field writes, `delete`, and `Object.assign`, in
+   * source order. Timing is the point — a write after the use does
+   * not affect it (but does affect a later use of the same variable),
+   * and writes inside other functions are ignored, since they may
+   * never run. A write in a branch or loop that may not run before
+   * the use is unioned with the previous state instead of replacing
+   * it, and a write later in a loop shared with the use unions in
+   * through the next iteration.
+   */
+  #applyVariableMutations<T>(
+    declaration: ts.Declaration,
+    use: ts.Node,
+    initial: T,
+    evaluate: (value: ts.Expression, kind: "reassign" | "assignObject") => T,
+    setField: (
+      state: T,
+      field: string | undefined,
+      value: ts.Expression,
+    ) => T,
+    deleteField: (state: T, field: string | undefined) => T,
+    mergeObject: (state: T, spread: T) => T,
+    union: (left: T, right: T) => T,
+    unknown: () => T,
+  ): T {
+    let state = initial;
+    for (const mutation of this.#variableMutations(declaration, use)) {
+      let next: T;
+      switch (mutation.kind) {
+        case "reassign":
+          next =
+            mutation.value === undefined
+              ? unknown()
+              : evaluate(mutation.value, "reassign");
+          break;
+        case "setField":
+          next =
+            mutation.value === undefined
+              ? unknown()
+              : setField(state, mutation.field, mutation.value);
+          break;
+        case "deleteField":
+          next = deleteField(state, mutation.field);
+          break;
+        case "assignObject":
+          next =
+            mutation.value === undefined
+              ? unknown()
+              : mergeObject(state, evaluate(mutation.value, "assignObject"));
+          break;
+        case "unknown":
+          next = unknown();
+          break;
+      }
+      state = mutation.conditional ? union(state, next) : next;
+    }
+    return state;
+  }
+
+  #variableMutations(
+    declaration: ts.Declaration,
+    use: ts.Node,
+  ): VariableMutation[] {
+    const nameNode = (
+      "name" in declaration ? declaration.name : undefined
+    ) as ts.Node | undefined;
+    if (nameNode === undefined || !ts.isIdentifier(nameNode)) {
+      return [];
+    }
+    const name = nameNode.text;
+    const mutations: VariableMutation[] = [];
+    const isTarget = (identifier: ts.Identifier): boolean =>
+      identifier.text === name &&
+      this.#resolveDeclaration(identifier) === declaration;
+    const record = (
+      node: ts.Node,
+      mutation: Omit<VariableMutation, "pos" | "order" | "conditional">,
+      forceConditional = false,
+    ): void => {
+      if (this.#isAncestor(node, use)) {
+        // The use is inside this write's own right-hand side
+        // (`p = { ...p, embeds }`): it reads the previous value.
+        return;
+      }
+      const scope = this.#enclosingScope(node);
+      const sameFile = node.getSourceFile() === use.getSourceFile();
+      if (!sameFile && scope !== undefined) {
+        // A write in another module's function may never run.
+        return;
+      }
+      if (sameFile && scope !== undefined && !this.#isAncestor(scope, use)) {
+        // A write in another function (including a nested one that
+        // may never be called) does not affect this use.
+        return;
+      }
+      if (
+        node.getSourceFile() === declaration.getSourceFile() &&
+        node.pos < declaration.pos
+      ) {
+        return;
+      }
+      // A module-level write in the declaring module runs during
+      // module initialization, before any importing use.
+      const afterUse = sameFile && node.pos >= use.pos;
+      if (afterUse && !this.#sharesLoop(node, use)) {
+        // A write after the use in the same scope cannot affect it.
+        // A write in an enclosing scope after a deferred use (inside
+        // a nested function) may still run before that use is
+        // invoked, so it unions in as conditional below.
+        const useScope = this.#enclosingScope(use);
+        const enclosingWrite =
+          scope === undefined ? useScope !== undefined : scope !== useScope;
+        if (!enclosingWrite) {
+          return;
+        }
+      }
+      mutations.push({
+        ...mutation,
+        pos: node.pos,
+        order: sameFile ? 1 : 0,
+        conditional:
+          forceConditional || afterUse || this.#isConditionalWrite(node, use),
+      });
+    };
+
+    const visit = (node: ts.Node): void => {
+      if (
+        ts.isBinaryExpression(node) &&
+        node.operatorToken.kind >= ts.SyntaxKind.FirstAssignment &&
+        node.operatorToken.kind <= ts.SyntaxKind.LastAssignment
+      ) {
+        const left = this.#unwrap(node.left);
+        const equals =
+          node.operatorToken.kind === ts.SyntaxKind.EqualsToken;
+        const logicalAssign =
+          node.operatorToken.kind === ts.SyntaxKind.BarBarEqualsToken ||
+          node.operatorToken.kind ===
+            ts.SyntaxKind.QuestionQuestionEqualsToken ||
+          node.operatorToken.kind ===
+            ts.SyntaxKind.AmpersandAmpersandEqualsToken;
+        if (ts.isIdentifier(left) && isTarget(left)) {
+          record(
+            node,
+            equals || logicalAssign
+              ? { kind: "reassign", value: node.right }
+              : { kind: "unknown" },
+            logicalAssign,
+          );
+        } else if (
+          ts.isPropertyAccessExpression(left) ||
+          ts.isElementAccessExpression(left)
+        ) {
+          const base = this.#unwrap(left.expression);
+          if (ts.isIdentifier(base) && isTarget(base)) {
+            record(
+              node,
+              equals || logicalAssign
+                ? {
+                    kind: "setField",
+                    field: this.#memberName(left),
+                    value: node.right,
+                  }
+                : { kind: "unknown" },
+              logicalAssign,
+            );
+          }
+        } else if (this.#assignmentTargets(node.left, name, declaration)) {
+          record(node, { kind: "unknown" });
+        }
+      } else if (ts.isDeleteExpression(node)) {
+        const operand = this.#unwrap(node.expression);
+        if (
+          ts.isPropertyAccessExpression(operand) ||
+          ts.isElementAccessExpression(operand)
+        ) {
+          const base = this.#unwrap(operand.expression);
+          if (ts.isIdentifier(base) && isTarget(base)) {
+            record(node, {
+              kind: "deleteField",
+              field: this.#memberName(operand),
+            });
+          }
+        }
+      } else if (ts.isCallExpression(node)) {
+        const callee = this.#unwrap(node.expression);
+        if (
+          ts.isPropertyAccessExpression(callee) &&
+          callee.name.text === "assign"
+        ) {
+          const owner = this.#unwrap(callee.expression);
+          const first = node.arguments[0];
+          if (
+            ts.isIdentifier(owner) &&
+            owner.text === "Object" &&
+            (this.#resolveDeclaration(owner) === undefined ||
+              this.#resolveDeclaration(owner)?.getSourceFile()
+                .isDeclarationFile === true) &&
+            first !== undefined &&
+            ts.isIdentifier(this.#unwrap(first)) &&
+            isTarget(this.#unwrap(first) as ts.Identifier)
+          ) {
+            for (const source of node.arguments.slice(1)) {
+              record(node, { kind: "assignObject", value: source });
+            }
+          }
+        }
+      } else if (
+        (ts.isPrefixUnaryExpression(node) ||
+          ts.isPostfixUnaryExpression(node)) &&
+        (node.operator === ts.SyntaxKind.PlusPlusToken ||
+          node.operator === ts.SyntaxKind.MinusMinusToken) &&
+        ts.isIdentifier(node.operand) &&
+        isTarget(node.operand)
+      ) {
+        record(node, { kind: "unknown" });
+      }
+      node.forEachChild(visit);
+    };
+    visit(use.getSourceFile());
+    if (declaration.getSourceFile() !== use.getSourceFile()) {
+      visit(declaration.getSourceFile());
+    }
+    return mutations.sort((a, b) => a.order - b.order || a.pos - b.pos);
   }
 
   /** Statically visible property value expression of an options object. */
@@ -499,22 +2120,43 @@ class PermissionAnalyzer {
     if (expression === undefined) {
       return undefined;
     }
+    return this.#objectFieldState(expression, field, visited).value;
+  }
+
+  /**
+   * Field value plus whether the object's shape is known. A dynamic
+   * spread or computed key after a static field may overwrite it, so
+   * the earlier value is dropped instead of trusted.
+   */
+  #objectFieldState(
+    expression: ts.Expression,
+    field: string,
+    visited: Set<string>,
+  ): { value: ts.Expression | undefined; known: boolean } {
     const unwrapped = this.#unwrap(expression);
     if (ts.isObjectLiteralExpression(unwrapped)) {
       let value: ts.Expression | undefined;
+      let known = true;
       for (const property of unwrapped.properties) {
         if (ts.isSpreadAssignment(property)) {
-          const spread = this.#objectFieldValue(
+          const spread = this.#objectFieldState(
             property.expression,
             field,
             visited,
           );
-          if (spread !== undefined) {
-            value = spread;
+          if (spread.value !== undefined) {
+            value = spread.value;
+          } else if (!spread.known) {
+            value = undefined;
           }
+          known = known && spread.known;
           continue;
         }
-        if (this.#propertyName(property.name) === field) {
+        const name = this.#propertyName(property.name);
+        if (name === undefined) {
+          value = undefined;
+          known = false;
+        } else if (name === field) {
           if (ts.isPropertyAssignment(property)) {
             value = property.initializer;
           } else if (ts.isShorthandPropertyAssignment(property)) {
@@ -522,7 +2164,7 @@ class PermissionAnalyzer {
           }
         }
       }
-      return value;
+      return { value, known };
     }
     if (ts.isIdentifier(unwrapped)) {
       const declaration = this.#resolveDeclaration(unwrapped);
@@ -531,17 +2173,59 @@ class PermissionAnalyzer {
         ts.isVariableDeclaration(declaration) &&
         declaration.initializer !== undefined
       ) {
-        const key = this.#nodeKey(declaration);
+        const key = `object-field:${this.#nodeKey(declaration)}:${field}`;
         if (!visited.has(key)) {
           visited.add(key);
-          return this.#objectFieldValue(declaration.initializer, field, visited);
+          try {
+            return this.#objectFieldState(
+              declaration.initializer,
+              field,
+              visited,
+            );
+          } finally {
+            visited.delete(key);
+          }
         }
       }
+      return { value: undefined, known: false };
     }
-    return undefined;
+    if (ts.isConditionalExpression(unwrapped)) {
+      const whenTrue = this.#objectFieldState(
+        unwrapped.whenTrue,
+        field,
+        visited,
+      );
+      const whenFalse = this.#objectFieldState(
+        unwrapped.whenFalse,
+        field,
+        visited,
+      );
+      const same =
+        whenTrue.value !== undefined &&
+        whenFalse.value !== undefined &&
+        whenTrue.value.getText() === whenFalse.value.getText();
+      return {
+        value: same ? whenTrue.value : undefined,
+        known: whenTrue.known && whenFalse.known,
+      };
+    }
+    return { value: undefined, known: false };
   }
 
-  #checkSend(call: ts.CallExpression, receiverClasses: Set<string>): void {
+  /**
+   * Send permission follows the composition of the receiver union:
+   * guild text channels need SendMessages, threads need
+   * SendMessagesInThreads, and DMs need neither. A union with only
+   * one guild kind therefore reports only that kind's permission —
+   * `TextChannel | DMChannel` is SendMessages alone, not an any-of —
+   * at medium confidence when a DM (or other) branch may not need
+   * it. Only a union spanning both guild kinds is an any-of.
+   */
+  #checkSend(
+    call: ts.CallExpression,
+    receiverClasses: Set<string>,
+    args: readonly (ts.Expression | undefined)[],
+  ): void {
     const classes = [...receiverClasses];
     const alias = classes.find(
       (name) =>
@@ -563,7 +2247,7 @@ class PermissionAnalyzer {
             : "Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads; sending in DMs needs neither. Channel permission overwrites can also change the effective permission.",
         }),
       );
-      this.#checkMessageOptions(call, alias, "send");
+      this.#checkMessageOptions(call, alias, "send", args);
       return;
     }
     const guildText = classes.filter((name) => GUILD_TEXT_SENDERS.has(name));
@@ -578,50 +2262,61 @@ class PermissionAnalyzer {
     if (guildText.length === 0 && thread.length === 0) {
       return;
     }
-    if (dm.length === 0 && other.length === 0 && thread.length === 0) {
+    const caveat =
+      "Channel permission overwrites can change the bot's effective permission in a specific channel.";
+    if (thread.length === 0) {
+      const receiverClass = guildText[0] as string;
       this.#diagnostics.push(
-        this.#diagnostic(call, guildText[0] as string, "send", {
+        this.#diagnostic(call, receiverClass, "send", {
           ruleId: "PERM023",
           receiverClasses: guildText,
           method: "send",
           requiredAnyOf: ["SendMessages"],
-          confidence: "high",
+          confidence: dm.length === 0 && other.length === 0 ? "high" : "medium",
           caveat:
-            "Channel permission overwrites can change the bot's effective permission in a specific channel.",
+            dm.length === 0
+              ? caveat
+              : `Sending in a guild channel needs SendMessages; sending in DMs needs no guild permission. ${caveat}`,
         }),
       );
-      this.#checkMessageOptions(call, guildText[0] as string, "send");
+      this.#checkMessageOptions(call, receiverClass, "send", args);
       return;
     }
-    if (dm.length === 0 && other.length === 0 && guildText.length === 0) {
+    if (guildText.length === 0) {
+      const receiverClass = thread[0] as string;
       this.#diagnostics.push(
-        this.#diagnostic(call, thread[0] as string, "send", {
+        this.#diagnostic(call, receiverClass, "send", {
           ruleId: "PERM024",
           receiverClasses: thread,
           method: "send",
           requiredAnyOf: ["SendMessagesInThreads"],
-          confidence: "high",
+          confidence: dm.length === 0 && other.length === 0 ? "high" : "medium",
           caveat:
-            "Channel permission overwrites can change the bot's effective permission in a specific channel.",
+            dm.length === 0
+              ? caveat
+              : `Sending in a thread needs SendMessagesInThreads; sending in DMs needs no guild permission. ${caveat}`,
         }),
       );
-      this.#checkMessageOptions(call, thread[0] as string, "send");
+      this.#checkMessageOptions(call, receiverClass, "send", args);
       return;
     }
-    // Mixed guild/DM/thread channel union: the requirement depends on
-    // which channel this is at runtime.
+    // Union spanning guild channels and threads: which permission
+    // applies depends on the channel at runtime.
+    const receiverClass = guildText[0] as string;
     this.#diagnostics.push(
-      this.#diagnostic(call, classes[0] as string, "send", {
+      this.#diagnostic(call, receiverClass, "send", {
         ruleId: "PERM023",
         receiverClasses: classes,
         method: "send",
         requiredAnyOf: ["SendMessages", "SendMessagesInThreads"],
-        confidence: "medium",
+        confidence: dm.length === 0 && other.length === 0 ? "high" : "medium",
         caveat:
-          "Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads; sending in DMs needs neither. Channel permission overwrites can also change the effective permission.",
+          dm.length === 0
+            ? `Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads. ${caveat}`
+            : `Sending in a guild channel needs SendMessages and in a thread SendMessagesInThreads; sending in DMs needs neither. ${caveat}`,
       }),
     );
-    this.#checkMessageOptions(call, classes[0] as string, "send");
+    this.#checkMessageOptions(call, receiverClass, "send", args);
   }
 
   /**
@@ -637,8 +2332,14 @@ class PermissionAnalyzer {
     call: ts.CallExpression,
     receiverClass: string,
     method: string,
+    args: readonly (ts.Expression | undefined)[],
   ): void {
-    const present = this.#payloadFields(call.arguments[0], new Map(), new Set());
+    const present = this.#payloadFields(
+      args[0],
+      new Map(),
+      new Set(),
+      undefined,
+    );
     if (present.embeds === "present") {
       this.#diagnostics.push(
         this.#diagnostic(call, receiverClass, method, {
@@ -667,13 +2368,23 @@ class PermissionAnalyzer {
     }
   }
 
+  /**
+   * Embeds/files state of a payload expression as of a use site
+   * (`asOf`, defaulting to the expression itself). Alias expressions
+   * (identifier, conditional of identifiers) propagate the use site,
+   * so mutations of the aliased object before the send are seen —
+   * and mutations after the send are not. Object literals, spreads,
+   * and builder calls are evaluated where they are written, since
+   * they copy or construct at that point.
+   */
   #payloadFields(
     expression: ts.Expression | undefined,
     context: PayloadContext,
     visited: Set<string>,
+    asOf: ts.Node | undefined,
   ): PayloadFields {
     if (expression === undefined) {
-      return absentPayloadFields();
+      return missingPayloadFields();
     }
     const unwrapped = this.#unwrap(expression);
 
@@ -682,20 +2393,24 @@ class PermissionAnalyzer {
       ts.isNoSubstitutionTemplateLiteral(unwrapped) ||
       ts.isTemplateExpression(unwrapped)
     ) {
-      return absentPayloadFields();
+      return missingPayloadFields();
     }
 
     if (ts.isObjectLiteralExpression(unwrapped)) {
-      const fields = absentPayloadFields();
+      const fields = missingPayloadFields();
       for (const property of unwrapped.properties) {
         if (ts.isSpreadAssignment(property)) {
           const spread = this.#payloadFields(
             property.expression,
             context,
             visited,
+            undefined,
           );
-          fields.embeds = spread.embeds;
-          fields.files = spread.files;
+          // A spread known not to carry embeds/files does not erase
+          // an earlier value; an explicit empty/undefined or a
+          // dynamic spread does overwrite it.
+          fields.embeds = spreadFieldState(fields.embeds, spread.embeds);
+          fields.files = spreadFieldState(fields.files, spread.files);
           continue;
         }
         const name = this.#propertyName(property.name);
@@ -729,24 +2444,42 @@ class PermissionAnalyzer {
       if (declaration === undefined) {
         return unknownPayloadFields();
       }
+      const use = asOf ?? unwrapped;
       const substituted = context.get(this.#nodeKey(declaration));
       if (substituted !== undefined) {
-        return this.#payloadFields(
+        const initial = this.#payloadFields(
           substituted.expression,
           substituted.context,
           visited,
+          undefined,
+        );
+        return this.#applyPayloadMutations(
+          declaration,
+          use,
+          initial,
+          context,
+          visited,
         );
       }
-      return this.#payloadFieldsFromDeclaration(declaration, context, visited);
+      return this.#payloadFieldsFromDeclaration(
+        declaration,
+        context,
+        visited,
+        use,
+      );
     }
 
-    if (ts.isPropertyAccessExpression(unwrapped)) {
+    if (
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
       const declaration = this.#resolvePropertyDeclaration(unwrapped);
       if (declaration !== undefined) {
         return this.#payloadFieldsFromDeclaration(
           declaration,
           context,
           visited,
+          asOf ?? unwrapped,
         );
       }
       return unknownPayloadFields();
@@ -758,15 +2491,17 @@ class PermissionAnalyzer {
           unwrapped.arguments[1],
           context,
           visited,
+          undefined,
         );
         if (unwrapped.arguments[2] !== undefined) {
           const extra = this.#payloadFields(
             unwrapped.arguments[2],
             context,
             visited,
+            undefined,
           );
-          fields.embeds = extra.embeds;
-          fields.files = extra.files;
+          fields.embeds = spreadFieldState(fields.embeds, extra.embeds);
+          fields.files = spreadFieldState(fields.files, extra.files);
         }
         return fields;
       }
@@ -792,6 +2527,7 @@ class PermissionAnalyzer {
           unwrapped.arguments?.[1],
           context,
           visited,
+          undefined,
         );
       }
       return unknownPayloadFields();
@@ -799,8 +2535,8 @@ class PermissionAnalyzer {
 
     if (ts.isConditionalExpression(unwrapped)) {
       return unionPayloadFields(
-        this.#payloadFields(unwrapped.whenTrue, context, visited),
-        this.#payloadFields(unwrapped.whenFalse, context, visited),
+        this.#payloadFields(unwrapped.whenTrue, context, visited, asOf),
+        this.#payloadFields(unwrapped.whenFalse, context, visited, asOf),
       );
     }
 
@@ -811,8 +2547,8 @@ class PermissionAnalyzer {
         unwrapped.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken)
     ) {
       return unionPayloadFields(
-        this.#payloadFields(unwrapped.left, context, visited),
-        this.#payloadFields(unwrapped.right, context, visited),
+        this.#payloadFields(unwrapped.left, context, visited, asOf),
+        this.#payloadFields(unwrapped.right, context, visited, asOf),
       );
     }
 
@@ -823,153 +2559,114 @@ class PermissionAnalyzer {
     declaration: ts.Declaration,
     context: PayloadContext,
     visited: Set<string>,
+    use: ts.Node,
   ): PayloadFields {
-    const key = `payload:${this.#nodeKey(declaration)}`;
+    const key = `payload:${this.#nodeKey(declaration)}:${use.pos}`;
     if (visited.has(key)) {
       return unknownPayloadFields();
     }
     visited.add(key);
     try {
-      if (
-        ts.isVariableDeclaration(declaration) ||
-        ts.isPropertyDeclaration(declaration) ||
-        ts.isPropertyAssignment(declaration)
-      ) {
-        if (declaration.initializer === undefined) {
-          return unknownPayloadFields();
-        }
-        let fields = this.#payloadFields(
-          declaration.initializer,
-          context,
-          visited,
-        );
-        if (ts.isVariableDeclaration(declaration)) {
-          fields = this.#applyPayloadMutations(
-            declaration,
-            fields,
-            context,
-            visited,
-          );
-        }
-        return fields;
-      }
-      if (ts.isGetAccessorDeclaration(declaration)) {
-        return this.#payloadFieldsFromFunctionBody(
+      let initial = unknownPayloadFields();
+      const initializer = this.#declarationInitializer(declaration);
+      if (initializer !== undefined) {
+        initial = this.#payloadFields(initializer, context, visited, use);
+      } else if (ts.isGetAccessorDeclaration(declaration)) {
+        initial = this.#payloadFieldsFromFunctionBody(
           declaration,
           new Map(),
           visited,
         );
-      }
-      if (ts.isBindingElement(declaration)) {
-        const variable = declaration.parent.parent;
-        if (
-          ts.isVariableDeclaration(variable) &&
-          variable.initializer !== undefined
-        ) {
-          const owner = this.#unwrap(variable.initializer);
-          const propertyName = this.#propertyName(
-            declaration.propertyName ?? declaration.name,
+      } else if (ts.isBindingElement(declaration)) {
+        const owner = this.#bindingOwnerExpression(declaration);
+        const propertyName = this.#propertyName(
+          declaration.propertyName ?? declaration.name,
+        );
+        if (owner !== undefined && propertyName !== undefined) {
+          const nested = this.#findOwnerPropertyDeclaration(
+            owner,
+            propertyName,
           );
-          if (propertyName !== undefined) {
-            if (ts.isObjectLiteralExpression(owner)) {
-              for (const property of owner.properties) {
-                if (this.#propertyName(property.name) === propertyName) {
-                  return this.#payloadFieldsFromDeclaration(
-                    property,
-                    context,
-                    visited,
-                  );
-                }
-              }
-            }
-            if (ts.isIdentifier(owner) || ts.isPropertyAccessExpression(owner)) {
-              const ownerDeclaration = ts.isIdentifier(owner)
-                ? this.#resolveDeclaration(owner)
-                : this.#resolvePropertyDeclaration(owner);
-              if (ownerDeclaration !== undefined) {
-                const nested = this.#findPropertyDeclaration(
-                  ownerDeclaration,
-                  propertyName,
-                  visited,
-                );
-                if (nested !== undefined) {
-                  return this.#payloadFieldsFromDeclaration(
-                    nested,
-                    context,
-                    visited,
-                  );
-                }
-              }
-            }
+          if (nested !== undefined) {
+            initial = this.#payloadFieldsFromDeclaration(
+              nested,
+              context,
+              visited,
+              use,
+            );
           }
         }
       }
-      return unknownPayloadFields();
+      if (
+        ts.isVariableDeclaration(declaration) ||
+        ts.isBindingElement(declaration) ||
+        ts.isParameter(declaration)
+      ) {
+        return this.#applyPayloadMutations(
+          declaration,
+          use,
+          initial,
+          context,
+          visited,
+        );
+      }
+      return initial;
     } finally {
       visited.delete(key);
     }
   }
 
   /**
-   * Apply `payload.embeds = [...]` mutations and `payload = {...}`
-   * reassignments found in the declaration's file, in source order.
-   * A reassignment replaces the initializer's fields, so a payload
-   * reassigned without embeds does not report EmbedLinks.
+   * Payload field writes (`payload.embeds = [...]`,
+   * `delete payload.embeds`, `payload = {...}`, `Object.assign`)
+   * with use-site timing: see #applyVariableMutations.
    */
   #applyPayloadMutations(
-    declaration: ts.VariableDeclaration,
+    declaration: ts.Declaration,
+    use: ts.Node,
     initial: PayloadFields,
     context: PayloadContext,
     visited: Set<string>,
   ): PayloadFields {
-    interface Mutation {
-      pos: number;
-      apply: (fields: PayloadFields) => PayloadFields;
-    }
-    const mutations: Mutation[] = [];
-    const visit = (node: ts.Node): void => {
-      if (
-        ts.isBinaryExpression(node) &&
-        node.operatorToken.kind === ts.SyntaxKind.EqualsToken
-      ) {
-        if (
-          ts.isIdentifier(node.left) &&
-          this.#resolveDeclaration(node.left) === declaration
-        ) {
-          const right = node.right;
-          mutations.push({
-            pos: node.pos,
-            apply: () => this.#payloadFields(right, context, visited),
-          });
-        } else if (
-          (ts.isPropertyAccessExpression(node.left) ||
-            ts.isElementAccessExpression(node.left)) &&
-          ts.isIdentifier(this.#unwrap(node.left.expression)) &&
-          this.#resolveDeclaration(
-            this.#unwrap(node.left.expression) as ts.Identifier,
-          ) === declaration
-        ) {
-          const field = this.#memberName(node.left);
-          const right = node.right;
-          if (field === "embeds" || field === "files") {
-            mutations.push({
-              pos: node.pos,
-              apply: (fields) => ({
-                ...fields,
-                [field]: this.#payloadFieldValueState(right, context, visited),
-              }),
-            });
-          }
+    return this.#applyVariableMutations(
+      declaration,
+      use,
+      initial,
+      (value, kind) =>
+        this.#payloadFields(
+          value,
+          context,
+          visited,
+          kind === "reassign" ? use : undefined,
+        ),
+      (state, field, value) => {
+        if (field === undefined) {
+          return unknownPayloadFields();
         }
-      }
-      node.forEachChild(visit);
-    };
-    visit(declaration.getSourceFile());
-    let fields = initial;
-    for (const mutation of mutations.sort((a, b) => a.pos - b.pos)) {
-      fields = mutation.apply(fields);
-    }
-    return fields;
+        if (field !== "embeds" && field !== "files") {
+          return state;
+        }
+        return {
+          ...state,
+          [field]: this.#payloadFieldValueState(value, context, visited),
+        };
+      },
+      (state, field) => {
+        if (field === undefined) {
+          return unknownPayloadFields();
+        }
+        if (field !== "embeds" && field !== "files") {
+          return state;
+        }
+        return { ...state, [field]: "missing" as FieldState };
+      },
+      (state, spread) => ({
+        embeds: spreadFieldState(state.embeds, spread.embeds),
+        files: spreadFieldState(state.files, spread.files),
+      }),
+      unionPayloadFields,
+      unknownPayloadFields,
+    );
   }
 
   #payloadFieldsFromCallable(
@@ -1011,7 +2708,7 @@ class PermissionAnalyzer {
       return unknownPayloadFields();
     }
     if (!ts.isBlock(body)) {
-      return this.#payloadFields(body, context, visited);
+      return this.#payloadFields(body, context, visited, undefined);
     }
     const returns: ts.Expression[] = [];
     const collect = (node: ts.Node): void => {
@@ -1029,7 +2726,9 @@ class PermissionAnalyzer {
       return unknownPayloadFields();
     }
     return returns
-      .map((expression) => this.#payloadFields(expression, context, visited))
+      .map((expression) =>
+        this.#payloadFields(expression, context, visited, undefined),
+      )
       .reduce(unionPayloadFields);
   }
 
@@ -1037,13 +2736,14 @@ class PermissionAnalyzer {
     expression: ts.Expression,
     context: PayloadContext,
     visited: Set<string>,
-  ): PayloadFieldState {
+  ): FieldState {
     const unwrapped = this.#unwrap(expression);
     if (ts.isArrayLiteralExpression(unwrapped)) {
       return unwrapped.elements.length === 0 ? "absent" : "present";
     }
     if (
       unwrapped.kind === ts.SyntaxKind.NullKeyword ||
+      ts.isVoidExpression(unwrapped) ||
       (ts.isIdentifier(unwrapped) && unwrapped.text === "undefined")
     ) {
       return "absent";
@@ -1080,7 +2780,7 @@ class PermissionAnalyzer {
       }
     }
     if (ts.isConditionalExpression(unwrapped)) {
-      return unionPayloadFieldStates(
+      return unionFieldStates(
         this.#payloadFieldValueState(unwrapped.whenTrue, context, visited),
         this.#payloadFieldValueState(unwrapped.whenFalse, context, visited),
       );
@@ -1107,7 +2807,10 @@ class PermissionAnalyzer {
         ? undefined
         : this.#callableFromDeclaration(declaration, visited);
     }
-    if (ts.isPropertyAccessExpression(unwrapped)) {
+    if (
+      ts.isPropertyAccessExpression(unwrapped) ||
+      ts.isElementAccessExpression(unwrapped)
+    ) {
       const declaration = this.#resolvePropertyDeclaration(unwrapped);
       return declaration === undefined
         ? undefined
@@ -1314,10 +3017,18 @@ class PermissionAnalyzer {
     ) {
       return name.text;
     }
+    if (name !== undefined && ts.isComputedPropertyName(name)) {
+      // `{ [k]: [] }` with `const k = "roles" as const`, `{ ["nick"]: "x" }`.
+      return this.#constantString(name.expression);
+    }
     return undefined;
   }
 
-  #checkThreadCreate(call: ts.CallExpression, receiverClasses: Set<string>): void {
+  #checkThreadCreate(
+    call: ts.CallExpression,
+    receiverClasses: Set<string>,
+    args: readonly (ts.Expression | undefined)[],
+  ): void {
     if (receiverClasses.has("GuildForumThreadManager")) {
       // Forum/media threads are created by sending a message.
       this.#diagnostics.push(
@@ -1333,12 +3044,12 @@ class PermissionAnalyzer {
       );
       // The starter message payload is argument-sensitive too.
       const message = this.#objectFieldValue(
-        call.arguments[0],
+        args[0],
         "message",
         new Set(),
       );
       if (message !== undefined) {
-        const present = this.#payloadFields(message, new Map(), new Set());
+        const present = this.#payloadFields(message, new Map(), new Set(), undefined);
         if (present.embeds === "present") {
           this.#diagnostics.push(
             this.#diagnostic(call, "GuildForumThreadManager", "create", {
@@ -1368,7 +3079,7 @@ class PermissionAnalyzer {
       }
       return;
     }
-    const options = call.arguments[0];
+    const options = args[0];
     let permission: string | undefined;
     const typeValue = this.#objectFieldValue(options, "type", new Set());
     if (typeValue !== undefined) {

@@ -1,4 +1,4 @@
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
@@ -53,6 +53,152 @@ function isDirectory(candidate: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Canonical path with symlinks resolved, for identity comparisons: the
+ * same physical file reached through a symlinked alias must count once.
+ * Falls back to the resolved path when the file cannot be stat'ed
+ * (for example a `files` entry that does not exist).
+ */
+function realpathOrResolved(candidate: string): string {
+  try {
+    return realpathSync(candidate);
+  } catch {
+    return path.resolve(candidate);
+  }
+}
+
+/** True for the RangeError V8 throws when recursion exhausts the stack. */
+export function isStackOverflowError(error: unknown): boolean {
+  return (
+    error instanceof RangeError &&
+    /call stack|too much recursion/i.test(error.message)
+  );
+}
+
+function scriptKindFor(filePath: string): ts.ScriptKind | undefined {
+  const lower = filePath.toLowerCase();
+  if (lower.endsWith(".tsx")) return ts.ScriptKind.TSX;
+  if (lower.endsWith(".jsx")) return ts.ScriptKind.JSX;
+  if (/\.(?:js|mjs|cjs)$/.test(lower)) return ts.ScriptKind.JS;
+  if (/\.(?:ts|mts|cts)$/.test(lower)) return ts.ScriptKind.TS;
+  return undefined;
+}
+
+/** AST depth via an explicit stack, so measuring never recurses. */
+function astDepth(sourceFile: ts.SourceFile): number {
+  let maxDepth = 0;
+  const stack: [ts.Node, number][] = [[sourceFile, 0]];
+  while (stack.length > 0) {
+    const [node, depth] = stack.pop() as [ts.Node, number];
+    if (depth > maxDepth) {
+      maxDepth = depth;
+    }
+    node.forEachChild((child) => {
+      stack.push([child, depth + 1]);
+    });
+  }
+  return maxDepth;
+}
+
+/**
+ * Best-effort identification of the file whose nesting overflowed the
+ * stack: a file that overflows even a standalone parse is the culprit;
+ * otherwise the most deeply nested candidate is. Returns undefined
+ * when no candidate can be read or parsed at all.
+ */
+function identifyDeepestFile(
+  candidates: readonly string[],
+): { filePath: string; certain: boolean } | undefined {
+  let deepest: string | undefined;
+  let maxDepth = -1;
+  for (const candidate of new Set(candidates)) {
+    const scriptKind = scriptKindFor(candidate);
+    if (scriptKind === undefined) {
+      continue;
+    }
+    let text: string;
+    try {
+      text = readFileSync(candidate, "utf8");
+    } catch {
+      continue;
+    }
+    let sourceFile: ts.SourceFile;
+    try {
+      sourceFile = ts.createSourceFile(
+        candidate,
+        text,
+        ts.ScriptTarget.Latest,
+        false,
+        scriptKind,
+      );
+    } catch (error) {
+      if (isStackOverflowError(error)) {
+        return { filePath: candidate, certain: true };
+      }
+      continue;
+    }
+    const depth = astDepth(sourceFile);
+    if (depth > maxDepth) {
+      maxDepth = depth;
+      deepest = candidate;
+    }
+  }
+  return deepest !== undefined
+    ? { filePath: deepest, certain: false }
+    : undefined;
+}
+
+/**
+ * Turn a stack overflow from parsing/analyzing deeply nested code into
+ * a clear setup error naming the likely file, instead of surfacing a
+ * bare "Maximum call stack size exceeded" with no context.
+ */
+export function deepNestingError(
+  rootDir: string,
+  candidates: readonly string[],
+): ProjectLoadError {
+  const culprit = identifyDeepestFile(candidates);
+  const where =
+    culprit !== undefined && culprit.certain
+      ? ` (${toRelativePosixPath(rootDir, culprit.filePath)})`
+      : "";
+  const hint =
+    culprit !== undefined && !culprit.certain
+      ? ` Most deeply nested file: ${toRelativePosixPath(rootDir, culprit.filePath)}.`
+      : "";
+  return new ProjectLoadError(
+    `Could not analyze the project: a source file${where} is nested ` +
+      "too deeply to parse or analyze (maximum call stack size " +
+      `exceeded).${hint} Reduce the nesting depth and run lintcord again.`,
+  );
+}
+
+/**
+ * Drop duplicate source files that are the same physical file reached
+ * through symlinked aliases, so it is counted and reported once. When
+ * one alias is the canonical path itself, that spelling wins.
+ */
+function dedupSourceFiles(
+  sourceFiles: readonly ts.SourceFile[],
+): ts.SourceFile[] {
+  const indexByRealpath = new Map<string, number>();
+  const deduped: ts.SourceFile[] = [];
+  for (const sourceFile of sourceFiles) {
+    const realpath = realpathOrResolved(sourceFile.fileName);
+    const existingIndex = indexByRealpath.get(realpath);
+    if (existingIndex === undefined) {
+      indexByRealpath.set(realpath, deduped.length);
+      deduped.push(sourceFile);
+    } else if (
+      (deduped[existingIndex] as ts.SourceFile).fileName !== realpath &&
+      sourceFile.fileName === realpath
+    ) {
+      deduped[existingIndex] = sourceFile;
+    }
+  }
+  return deduped;
 }
 
 const TSCONFIG_NAME = /^tsconfig(\..+)?\.json$/;
@@ -142,10 +288,15 @@ function collectConfig(
   visited: Set<string>,
 ): CollectedConfig {
   const absolute = path.resolve(configPath);
-  if (visited.has(absolute)) {
+  // Key visited by realpath: a self-reference through a symlinked
+  // alias (self -> ., references: ["./self"]) resolves to this same
+  // config and must stop here instead of recursing into
+  // self/self/self/... until the OS reports ELOOP.
+  const visitedKey = realpathOrResolved(absolute);
+  if (visited.has(visitedKey)) {
     return { fileNames: [], options: {}, projectReferences: [] };
   }
-  visited.add(absolute);
+  visited.add(visitedKey);
   const configDir = path.dirname(absolute);
   const readResult = ts.readConfigFile(absolute, ts.sys.readFile);
   if (readResult.error) {
@@ -193,6 +344,17 @@ function collectConfig(
           "Check the \"references\" settings in your tsconfig.json.",
       );
     }
+    // Same validation as --project: a reference must name a tsconfig
+    // file (or a directory containing one), not e.g. package.json,
+    // which would otherwise be silently parsed as an empty config.
+    if (!TSCONFIG_NAME.test(path.basename(referenceConfig))) {
+      throw new ProjectLoadError(
+        "Referenced project must point to a tsconfig file " +
+          "(tsconfig.json or tsconfig.<name>.json) or a directory " +
+          `containing one, not ${path.basename(referenceConfig)}. ` +
+          "Check the \"references\" settings in your tsconfig.json.",
+      );
+    }
     const collected = collectConfig(referenceConfig, rootDir, visited);
     fileNames.push(...collected.fileNames);
     projectReferences.push(...collected.projectReferences);
@@ -220,48 +382,65 @@ export function loadProject(options: LoadProjectOptions = {}): LoadedProject {
     );
   }
 
-  // Project references are already followed above by unioning their
-  // files; passing them to createProgram would redirect those source
-  // files to their (possibly unbuilt) declaration outputs.
-  const program = ts.createProgram({
-    rootNames,
-    options: { ...collected.options, noEmit: true },
-  });
+  let program: ts.Program;
+  let checker: ts.TypeChecker;
+  let sourceFiles: ts.SourceFile[];
+  try {
+    // Project references are already followed above by unioning their
+    // files; passing them to createProgram would redirect those source
+    // files to their (possibly unbuilt) declaration outputs.
+    program = ts.createProgram({
+      rootNames,
+      options: { ...collected.options, noEmit: true },
+    });
 
-  // A user file that cannot even be parsed makes every later conclusion
-  // unreliable, so fail clearly instead of guessing. Syntax errors in
-  // dependency declaration files (node_modules / .d.ts) do not block
-  // scanning the user's own files. Semantic problems (for example a
-  // missing discord.js install) do not fail the scan either:
-  // unresolved symbols are uncertainty, not proof of a finding.
-  const syntacticDiagnostics = program
-    .getSyntacticDiagnostics()
-    .filter(
-      (diagnostic) =>
-        diagnostic.file === undefined ||
-        (!diagnostic.file.isDeclarationFile &&
-          !diagnostic.file.fileName
-            .split(/[\\/]/)
-            .includes("node_modules")),
+    // A user file that cannot even be parsed makes every later conclusion
+    // unreliable, so fail clearly instead of guessing. Syntax errors in
+    // dependency declaration files (node_modules / .d.ts) do not block
+    // scanning the user's own files. Semantic problems (for example a
+    // missing discord.js install) do not fail the scan either:
+    // unresolved symbols are uncertainty, not proof of a finding.
+    const syntacticDiagnostics = program
+      .getSyntacticDiagnostics()
+      .filter(
+        (diagnostic) =>
+          diagnostic.file === undefined ||
+          (!diagnostic.file.isDeclarationFile &&
+            !diagnostic.file.fileName
+              .split(/[\\/]/)
+              .includes("node_modules")),
+      );
+    if (syntacticDiagnostics.length > 0) {
+      const details = syntacticDiagnostics
+        .slice(0, 20)
+        .map((diagnostic) => formatTsDiagnostic(diagnostic, rootDir))
+        .join("\n");
+      throw new ProjectLoadError(
+        `The project contains files that could not be parsed:\n${details}`,
+      );
+    }
+
+    sourceFiles = dedupSourceFiles(
+      program
+        .getSourceFiles()
+        .filter(
+          (sourceFile) =>
+            !sourceFile.isDeclarationFile &&
+            !sourceFile.fileName.toLowerCase().endsWith(".json") &&
+            !sourceFile.fileName.split(/[\\/]/).includes("node_modules"),
+        ),
     );
-  if (syntacticDiagnostics.length > 0) {
-    const details = syntacticDiagnostics
-      .slice(0, 20)
-      .map((diagnostic) => formatTsDiagnostic(diagnostic, rootDir))
-      .join("\n");
-    throw new ProjectLoadError(
-      `The project contains files that could not be parsed:\n${details}`,
-    );
+    checker = program.getTypeChecker();
+  } catch (error) {
+    // Extremely deeply nested code (~thousands of nested calls) makes
+    // the TypeScript parser/binder recurse until the stack overflows.
+    // Report which file is too deep instead of a bare RangeError;
+    // every other error propagates unchanged.
+    if (isStackOverflowError(error)) {
+      throw deepNestingError(rootDir, rootNames);
+    }
+    throw error;
   }
-
-  const sourceFiles = program
-    .getSourceFiles()
-    .filter(
-      (sourceFile) =>
-        !sourceFile.isDeclarationFile &&
-        !sourceFile.fileName.toLowerCase().endsWith(".json") &&
-        !sourceFile.fileName.split(/[\\/]/).includes("node_modules"),
-    );
   if (sourceFiles.length === 0) {
     throw new ProjectLoadError(
       "The TypeScript configuration includes no analyzable source files " +
@@ -274,7 +453,7 @@ export function loadProject(options: LoadProjectOptions = {}): LoadedProject {
     rootDir,
     configPath,
     program,
-    checker: program.getTypeChecker(),
+    checker,
     sourceFiles,
   };
 }
