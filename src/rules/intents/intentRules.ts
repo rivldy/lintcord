@@ -259,6 +259,7 @@ class IntentAnalyzer {
   readonly #declarationCache = new Map<string, ts.Declaration | undefined>();
   readonly #discordNameCache = new Map<string, string | undefined>();
   readonly #functionCache = new Map<string, FunctionLike[]>();
+  readonly #activeParameterCallsites = new Set<string>();
   #calls: ts.CallExpression[] | undefined;
   #news: ts.NewExpression[] | undefined;
   #assignments: ts.BinaryExpression[] | undefined;
@@ -3304,6 +3305,24 @@ class IntentAnalyzer {
    * including parameter properties). Empty when no call site resolves.
    */
   #parameterCallsiteArguments(
+    parameter: ts.ParameterDeclaration,
+    ctx: EvalCtx,
+  ): (BindingValue & { callNode: ts.Node; conditional: boolean })[] {
+    // Re-entrancy guard: following a parameter's call sites resolves
+    // candidate callees, which can reach the same parameter again
+    // (e.g. a recursive call or a callback passed back into the same
+    // function). Break the cycle instead of recursing to stack overflow.
+    const guardKey = this.#nodeKey(parameter);
+    if (this.#activeParameterCallsites.has(guardKey)) return [];
+    this.#activeParameterCallsites.add(guardKey);
+    try {
+      return this.#parameterCallsiteArgumentsUncached(parameter, ctx);
+    } finally {
+      this.#activeParameterCallsites.delete(guardKey);
+    }
+  }
+
+  #parameterCallsiteArgumentsUncached(
     parameter: ts.ParameterDeclaration,
     ctx: EvalCtx,
   ): (BindingValue & { callNode: ts.Node; conditional: boolean })[] {

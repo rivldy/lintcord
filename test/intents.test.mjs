@@ -291,6 +291,20 @@ test("message flow: dead closures, conditional aliases, bound and guarded handle
   ]);
 });
 
+test("parameter-callee recursion terminates and still reports findings", () => {
+  // Resolving a parameter's call sites scans every callee in the
+  // project; a self-recursive helper (ensureUniqueNames) used to loop
+  // param -> callsite -> param until stack overflow. The scan must
+  // terminate and still report what it finds.
+  const diagnostics = scanFixture("parameter-callee-recursion");
+  assert.deepEqual(ruleIds(diagnostics), [
+    "INTENT001", // guildMemberAdd via a parameter client missing GuildMembers
+    "PERM023", // message.channel.send needs SendMessages
+    "PERM031", // ...and ViewChannel
+    "INTENT002", // messageCreate needs GuildMessages
+  ]);
+});
+
 test("destructured, ternary, and array-element clients", () => {
   const diagnostics = scanFixture("intent2-client-shapes");
   assert.deepEqual(ruleIds(diagnostics), [

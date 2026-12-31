@@ -236,6 +236,26 @@ interface VariableMutation {
   conditional: boolean;
 }
 
+/** A statically visible write before use-site timing filtering (issue #13). */
+interface RawWrite {
+  node: ts.Node;
+  kind: VariableMutation["kind"];
+  /** Field name for setField/deleteField; undefined = computed/dynamic. */
+  field?: string | undefined;
+  /** Right-hand side for reassign/setField/assignObject. */
+  value?: ts.Expression | undefined;
+  forceConditional: boolean;
+}
+
+/**
+ * Cap on nested payload/member-options evaluations (issue #13).
+ * Pathological nesting beyond the cap is reported as unknown — the
+ * existing conservative fallback — instead of risking a stack
+ * overflow. Realistic code stays far below the cap, so findings are
+ * unaffected.
+ */
+const MAX_OPTIONS_DEPTH = 256;
+
 function missingPayloadFields(): PayloadFields {
   return { embeds: "missing", files: "missing" };
 }
@@ -301,6 +321,40 @@ class PermissionAnalyzer {
   readonly #project: LoadedProject;
   readonly #checker: ts.TypeChecker;
   readonly #diagnostics: Diagnostic[] = [];
+
+  /**
+   * Per-scan caches (issue #13): a scan re-queries the same nodes many
+   * times (every send site re-walks the file for variable mutations,
+   * every receiver re-resolves its type), and the payload/member
+   * evaluators re-enter the same declarations through duplicated
+   * branches. All caches are keyed by deterministic per-scan node keys
+   * or instance identity, so results never leak across scans.
+   */
+  readonly #declarationCache = new Map<string, ts.Declaration | undefined>();
+  readonly #propertyDeclarationCache = new Map<
+    string,
+    ts.Declaration | undefined
+  >();
+  readonly #discordNameCache = new Map<string, string | undefined>();
+  readonly #typeClassesCache = new Map<string, Set<string>>();
+  readonly #functionReturnsCache = new Map<string, ts.Expression[]>();
+  readonly #rawWritesCache = new Map<
+    ts.SourceFile,
+    Map<ts.Declaration, RawWrite[]>
+  >();
+  readonly #mutationsCache = new Map<string, VariableMutation[]>();
+  readonly #payloadMemo = new Map<string, PayloadFields>();
+  readonly #memberMemo = new Map<string, MemberOptions>();
+  readonly #contextIds = new WeakMap<object, number>();
+  #nextContextId = 0;
+  /**
+   * Cycle-guard hits since the last memo checkpoint. A memoized result
+   * computed while a guard fired depends on the caller's in-progress
+   * state and is therefore not cached.
+   */
+  #guardHits = 0;
+  /** Nesting depth of the current payload/member-options evaluation. */
+  #optionsDepth = 0;
 
   constructor(project: LoadedProject) {
     this.#project = project;
@@ -800,6 +854,8 @@ class PermissionAnalyzer {
           } finally {
             visited.delete(key);
           }
+        } else {
+          this.#guardHits += 1;
         }
       }
       if (receiverClasses.size === 0) {
@@ -821,6 +877,7 @@ class PermissionAnalyzer {
       }
       const key = `method-binding:${this.#nodeKey(declaration)}:${unwrapped.pos}`;
       if (visited.has(key)) {
+        this.#guardHits += 1;
         return undefined;
       }
       if (
@@ -1453,6 +1510,28 @@ class PermissionAnalyzer {
     visited: Set<string>,
     asOf: ts.Node | undefined,
   ): MemberOptions {
+    // Issue #13: bound pathological nesting (conservative dynamic
+    // beyond the cap), mirroring #payloadFields. The guard hit keeps
+    // the capped result out of the memo: it depends on the caller's
+    // nesting depth, not only on the declaration being evaluated.
+    if (this.#optionsDepth >= MAX_OPTIONS_DEPTH) {
+      this.#guardHits += 1;
+      return { fields: new Map(), dynamic: true };
+    }
+    this.#optionsDepth += 1;
+    try {
+      return this.#memberOptionsAt(expression, context, visited, asOf);
+    } finally {
+      this.#optionsDepth -= 1;
+    }
+  }
+
+  #memberOptionsAt(
+    expression: ts.Expression,
+    context: PayloadContext,
+    visited: Set<string>,
+    asOf: ts.Node | undefined,
+  ): MemberOptions {
     const unwrapped = this.#unwrap(expression);
 
     if (ts.isObjectLiteralExpression(unwrapped)) {
@@ -1583,11 +1662,20 @@ class PermissionAnalyzer {
     visited: Set<string>,
     use: ts.Node,
   ): MemberOptions {
+    // Memo (issue #13), mirroring #payloadFieldsFromDeclaration.
+    const memoKey = `member-options:${this.#nodeKey(declaration)}:${this.#nodeKey(use)}:${this.#contextId(context)}`;
+    const cached = this.#memberMemo.get(memoKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const guardMark = this.#guardHits;
     const key = `member-options:${this.#nodeKey(declaration)}:${use.pos}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return { fields: new Map(), dynamic: true };
     }
     visited.add(key);
+    let result: MemberOptions;
     try {
       let initial: MemberOptions = { fields: new Map(), dynamic: true };
       const initializer = this.#declarationInitializer(declaration);
@@ -1624,18 +1712,23 @@ class PermissionAnalyzer {
         ts.isBindingElement(declaration) ||
         ts.isParameter(declaration)
       ) {
-        return this.#applyMemberMutations(
+        result = this.#applyMemberMutations(
           declaration,
           use,
           initial,
           context,
           visited,
         );
+      } else {
+        result = initial;
       }
-      return initial;
     } finally {
       visited.delete(key);
     }
+    if (this.#guardHits === guardMark) {
+      this.#memberMemo.set(memoKey, result);
+    }
+    return result;
   }
 
   #applyMemberMutations(
@@ -1675,8 +1768,16 @@ class PermissionAnalyzer {
     callerContext: PayloadContext,
     visited: Set<string>,
   ): MemberOptions {
+    // Memo (issue #13), mirroring #payloadFieldsFromCallable.
+    const memoKey = `member-callable:${this.#nodeKey(callable)}:${this.#nodeKey(call)}:${this.#contextId(callerContext)}`;
+    const cached = this.#memberMemo.get(memoKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const guardMark = this.#guardHits;
     const key = `member-callable:${this.#nodeKey(callable)}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return { fields: new Map(), dynamic: true };
     }
     const context = new Map<string, PayloadSubstitution>();
@@ -1691,11 +1792,16 @@ class PermissionAnalyzer {
       }
     });
     visited.add(key);
+    let result: MemberOptions;
     try {
-      return this.#memberOptionsFromFunctionBody(callable, context, visited);
+      result = this.#memberOptionsFromFunctionBody(callable, context, visited);
     } finally {
       visited.delete(key);
     }
+    if (this.#guardHits === guardMark) {
+      this.#memberMemo.set(memoKey, result);
+    }
+    return result;
   }
 
   #memberOptionsFromFunctionBody(
@@ -1710,18 +1816,7 @@ class PermissionAnalyzer {
     if (!ts.isBlock(body)) {
       return this.#memberOptions(body, context, visited, undefined);
     }
-    const returns: ts.Expression[] = [];
-    const collect = (node: ts.Node): void => {
-      if (node !== body && isNestedFunctionBoundary(node)) {
-        return;
-      }
-      if (ts.isReturnStatement(node) && node.expression !== undefined) {
-        returns.push(node.expression);
-        return;
-      }
-      node.forEachChild(collect);
-    };
-    collect(body);
+    const returns = this.#cachedReturns(callable, body);
     if (returns.length === 0) {
       return { fields: new Map(), dynamic: true };
     }
@@ -1772,6 +1867,8 @@ class PermissionAnalyzer {
             } finally {
               visited.delete(key);
             }
+          } else {
+            this.#guardHits += 1;
           }
         }
       }
@@ -1955,11 +2052,15 @@ class PermissionAnalyzer {
     if (nameNode === undefined || !ts.isIdentifier(nameNode)) {
       return [];
     }
-    const name = nameNode.text;
+    // Memo (issue #13): the per-file write index below is immutable
+    // after its first build, so the same (declaration, use) pair
+    // always yields the same mutations.
+    const memoKey = `${this.#nodeKey(declaration)}|${this.#nodeKey(use)}`;
+    const cached = this.#mutationsCache.get(memoKey);
+    if (cached !== undefined) {
+      return cached;
+    }
     const mutations: VariableMutation[] = [];
-    const isTarget = (identifier: ts.Identifier): boolean =>
-      identifier.text === name &&
-      this.#resolveDeclaration(identifier) === declaration;
     const record = (
       node: ts.Node,
       mutation: Omit<VariableMutation, "pos" | "order" | "conditional">,
@@ -2011,6 +2112,87 @@ class PermissionAnalyzer {
       });
     };
 
+    // The per-file write index (issue #13) replaces the whole-file walk
+    // that previously ran for every call site. Its classification
+    // mirrors the old branch order: identifier target, then
+    // property/element target, then destructuring-pattern fallback.
+    const collect = (file: ts.SourceFile): void => {
+      for (const write of this.#rawWrites(file).get(declaration) ?? []) {
+        record(
+          write.node,
+          { kind: write.kind, field: write.field, value: write.value },
+          write.forceConditional,
+        );
+      }
+    };
+    collect(use.getSourceFile());
+    if (declaration.getSourceFile() !== use.getSourceFile()) {
+      collect(declaration.getSourceFile());
+    }
+    const sorted = mutations.sort((a, b) => a.order - b.order || a.pos - b.pos);
+    this.#mutationsCache.set(memoKey, sorted);
+    return sorted;
+  }
+
+  /**
+   * Statically visible writes to any declaration in one file, indexed
+   * once per file (issue #13). Classification mirrors the old
+   * per-call-site walk in #variableMutations, including its branch
+   * order: an identifier target, then a property/element-access target
+   * on an identifier base, then identifiers inside a destructuring
+   * pattern. `delete`, `Object.assign`, and `++`/`--` writes are
+   * classified the same way as before.
+   */
+  #rawWrites(sourceFile: ts.SourceFile): Map<ts.Declaration, RawWrite[]> {
+    const cached = this.#rawWritesCache.get(sourceFile);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const writes = new Map<ts.Declaration, RawWrite[]>();
+    const add = (declaration: ts.Declaration, write: RawWrite): void => {
+      const list = writes.get(declaration);
+      if (list === undefined) {
+        writes.set(declaration, [write]);
+      } else {
+        list.push(write);
+      }
+    };
+    // An identifier is a write target when it resolves to a declaration
+    // whose (identifier) name matches the identifier text — the old
+    // isTarget check.
+    const targetDeclaration = (
+      identifier: ts.Identifier,
+    ): ts.Declaration | undefined => {
+      const declaration = this.#resolveDeclaration(identifier);
+      if (declaration === undefined) {
+        return undefined;
+      }
+      const nameNode = (
+        "name" in declaration ? declaration.name : undefined
+      ) as ts.Node | undefined;
+      if (nameNode === undefined || !ts.isIdentifier(nameNode)) {
+        return undefined;
+      }
+      return nameNode.text === identifier.text ? declaration : undefined;
+    };
+    // Identifiers inside an assignment target that resolve to a matching
+    // declaration — mirrors #assignmentTargets (an identifier target is
+    // not descended into, matching that walk).
+    const patternDeclarations = (target: ts.Node): ts.Declaration[] => {
+      const found: ts.Declaration[] = [];
+      const visitTarget = (node: ts.Node): void => {
+        if (ts.isIdentifier(node)) {
+          const declaration = targetDeclaration(node);
+          if (declaration !== undefined && !found.includes(declaration)) {
+            found.push(declaration);
+          }
+          return;
+        }
+        node.forEachChild(visitTarget);
+      };
+      visitTarget(target);
+      return found;
+    };
     const visit = (node: ts.Node): void => {
       if (
         ts.isBinaryExpression(node) &&
@@ -2026,34 +2208,49 @@ class PermissionAnalyzer {
             ts.SyntaxKind.QuestionQuestionEqualsToken ||
           node.operatorToken.kind ===
             ts.SyntaxKind.AmpersandAmpersandEqualsToken;
-        if (ts.isIdentifier(left) && isTarget(left)) {
-          record(
-            node,
-            equals || logicalAssign
-              ? { kind: "reassign", value: node.right }
-              : { kind: "unknown" },
-            logicalAssign,
-          );
+        if (ts.isIdentifier(left)) {
+          const declaration = targetDeclaration(left);
+          if (declaration !== undefined) {
+            add(declaration, {
+              node,
+              kind: equals || logicalAssign ? "reassign" : "unknown",
+              value: equals || logicalAssign ? node.right : undefined,
+              forceConditional: logicalAssign,
+            });
+          }
         } else if (
           ts.isPropertyAccessExpression(left) ||
           ts.isElementAccessExpression(left)
         ) {
           const base = this.#unwrap(left.expression);
-          if (ts.isIdentifier(base) && isTarget(base)) {
-            record(
+          const baseDeclaration = ts.isIdentifier(base)
+            ? targetDeclaration(base)
+            : undefined;
+          if (baseDeclaration !== undefined) {
+            add(baseDeclaration, {
               node,
-              equals || logicalAssign
-                ? {
-                    kind: "setField",
-                    field: this.#memberName(left),
-                    value: node.right,
-                  }
-                : { kind: "unknown" },
-              logicalAssign,
-            );
+              kind: equals || logicalAssign ? "setField" : "unknown",
+              field: equals || logicalAssign
+                ? this.#memberName(left)
+                : undefined,
+              value: equals || logicalAssign ? node.right : undefined,
+              forceConditional: logicalAssign,
+            });
           }
-        } else if (this.#assignmentTargets(node.left, name, declaration)) {
-          record(node, { kind: "unknown" });
+          // Only the base identifier is a write target here, matching
+          // the old walk: identifiers elsewhere in the target (an
+          // index expression, a nested base) are reads, not writes,
+          // and recording them would change findings semantics.
+        } else {
+          // Destructuring target: every matching identifier records one
+          // unknown write per declaration.
+          for (const declaration of patternDeclarations(node.left)) {
+            add(declaration, {
+              node,
+              kind: "unknown",
+              forceConditional: false,
+            });
+          }
         }
       } else if (ts.isDeleteExpression(node)) {
         const operand = this.#unwrap(node.expression);
@@ -2062,10 +2259,15 @@ class PermissionAnalyzer {
           ts.isElementAccessExpression(operand)
         ) {
           const base = this.#unwrap(operand.expression);
-          if (ts.isIdentifier(base) && isTarget(base)) {
-            record(node, {
+          const declaration = ts.isIdentifier(base)
+            ? targetDeclaration(base)
+            : undefined;
+          if (declaration !== undefined) {
+            add(declaration, {
+              node,
               kind: "deleteField",
               field: this.#memberName(operand),
+              forceConditional: false,
             });
           }
         }
@@ -2077,18 +2279,27 @@ class PermissionAnalyzer {
         ) {
           const owner = this.#unwrap(callee.expression);
           const first = node.arguments[0];
+          const firstUnwrapped =
+            first !== undefined ? this.#unwrap(first) : undefined;
+          const declaration =
+            firstUnwrapped !== undefined && ts.isIdentifier(firstUnwrapped)
+              ? targetDeclaration(firstUnwrapped)
+              : undefined;
           if (
             ts.isIdentifier(owner) &&
             owner.text === "Object" &&
             (this.#resolveDeclaration(owner) === undefined ||
               this.#resolveDeclaration(owner)?.getSourceFile()
                 .isDeclarationFile === true) &&
-            first !== undefined &&
-            ts.isIdentifier(this.#unwrap(first)) &&
-            isTarget(this.#unwrap(first) as ts.Identifier)
+            declaration !== undefined
           ) {
             for (const source of node.arguments.slice(1)) {
-              record(node, { kind: "assignObject", value: source });
+              add(declaration, {
+                node,
+                kind: "assignObject",
+                value: source,
+                forceConditional: false,
+              });
             }
           }
         }
@@ -2097,18 +2308,22 @@ class PermissionAnalyzer {
           ts.isPostfixUnaryExpression(node)) &&
         (node.operator === ts.SyntaxKind.PlusPlusToken ||
           node.operator === ts.SyntaxKind.MinusMinusToken) &&
-        ts.isIdentifier(node.operand) &&
-        isTarget(node.operand)
+        ts.isIdentifier(node.operand)
       ) {
-        record(node, { kind: "unknown" });
+        const declaration = targetDeclaration(node.operand);
+        if (declaration !== undefined) {
+          add(declaration, {
+            node,
+            kind: "unknown",
+            forceConditional: false,
+          });
+        }
       }
       node.forEachChild(visit);
     };
-    visit(use.getSourceFile());
-    if (declaration.getSourceFile() !== use.getSourceFile()) {
-      visit(declaration.getSourceFile());
-    }
-    return mutations.sort((a, b) => a.order - b.order || a.pos - b.pos);
+    visit(sourceFile);
+    this.#rawWritesCache.set(sourceFile, writes);
+    return writes;
   }
 
   /** Statically visible property value expression of an options object. */
@@ -2185,6 +2400,8 @@ class PermissionAnalyzer {
           } finally {
             visited.delete(key);
           }
+        } else {
+          this.#guardHits += 1;
         }
       }
       return { value: undefined, known: false };
@@ -2383,6 +2600,29 @@ class PermissionAnalyzer {
     visited: Set<string>,
     asOf: ts.Node | undefined,
   ): PayloadFields {
+    // Issue #13: bound pathological nesting (conservative unknown
+    // beyond the cap) so duplicated nested payloads cannot exhaust
+    // the stack or heap. The guard hit keeps the capped result out
+    // of the memo: it depends on the caller's nesting depth, not
+    // only on the declaration being evaluated.
+    if (this.#optionsDepth >= MAX_OPTIONS_DEPTH) {
+      this.#guardHits += 1;
+      return unknownPayloadFields();
+    }
+    this.#optionsDepth += 1;
+    try {
+      return this.#payloadFieldsAt(expression, context, visited, asOf);
+    } finally {
+      this.#optionsDepth -= 1;
+    }
+  }
+
+  #payloadFieldsAt(
+    expression: ts.Expression | undefined,
+    context: PayloadContext,
+    visited: Set<string>,
+    asOf: ts.Node | undefined,
+  ): PayloadFields {
     if (expression === undefined) {
       return missingPayloadFields();
     }
@@ -2487,12 +2727,18 @@ class PermissionAnalyzer {
 
     if (ts.isCallExpression(unwrapped)) {
       if (this.#isMessagePayloadCreate(unwrapped)) {
-        const fields = this.#payloadFields(
-          unwrapped.arguments[1],
-          context,
-          visited,
-          undefined,
-        );
+        // Clone before merging the extra argument below: the base
+        // result may be a memoized object shared with other uses of
+        // the same payload variable, and mutating it would leak the
+        // extra embeds/files into those uses.
+        const fields = {
+          ...this.#payloadFields(
+            unwrapped.arguments[1],
+            context,
+            visited,
+            undefined,
+          ),
+        };
         if (unwrapped.arguments[2] !== undefined) {
           const extra = this.#payloadFields(
             unwrapped.arguments[2],
@@ -2561,11 +2807,24 @@ class PermissionAnalyzer {
     visited: Set<string>,
     use: ts.Node,
   ): PayloadFields {
+    // Memo (issue #13): the (declaration, use site, context) triple
+    // determines the result — duplicated branches re-enter the same
+    // declaration at the same use site. A result computed while a
+    // cycle guard fired depends on the caller's in-progress state
+    // (taint check below) and is not cached.
+    const memoKey = `payload:${this.#nodeKey(declaration)}:${this.#nodeKey(use)}:${this.#contextId(context)}`;
+    const cached = this.#payloadMemo.get(memoKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const guardMark = this.#guardHits;
     const key = `payload:${this.#nodeKey(declaration)}:${use.pos}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return unknownPayloadFields();
     }
     visited.add(key);
+    let result: PayloadFields;
     try {
       let initial = unknownPayloadFields();
       const initializer = this.#declarationInitializer(declaration);
@@ -2602,18 +2861,23 @@ class PermissionAnalyzer {
         ts.isBindingElement(declaration) ||
         ts.isParameter(declaration)
       ) {
-        return this.#applyPayloadMutations(
+        result = this.#applyPayloadMutations(
           declaration,
           use,
           initial,
           context,
           visited,
         );
+      } else {
+        result = initial;
       }
-      return initial;
     } finally {
       visited.delete(key);
     }
+    if (this.#guardHits === guardMark) {
+      this.#payloadMemo.set(memoKey, result);
+    }
+    return result;
   }
 
   /**
@@ -2675,8 +2939,18 @@ class PermissionAnalyzer {
     callerContext: PayloadContext,
     visited: Set<string>,
   ): PayloadFields {
+    // Memo (issue #13): the (callable, call, caller context) triple
+    // determines the result. Taint check as in
+    // #payloadFieldsFromDeclaration.
+    const memoKey = `payload-callable:${this.#nodeKey(callable)}:${this.#nodeKey(call)}:${this.#contextId(callerContext)}`;
+    const cached = this.#payloadMemo.get(memoKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const guardMark = this.#guardHits;
     const key = `callable:${this.#nodeKey(callable)}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return unknownPayloadFields();
     }
     const context = new Map<string, PayloadSubstitution>();
@@ -2691,11 +2965,46 @@ class PermissionAnalyzer {
       }
     });
     visited.add(key);
+    let result: PayloadFields;
     try {
-      return this.#payloadFieldsFromFunctionBody(callable, context, visited);
+      result = this.#payloadFieldsFromFunctionBody(callable, context, visited);
     } finally {
       visited.delete(key);
     }
+    if (this.#guardHits === guardMark) {
+      this.#payloadMemo.set(memoKey, result);
+    }
+    return result;
+  }
+
+  /**
+   * Return expressions of a block body, collected once per callable
+   * (issue #13): the collection walk is purely structural, so the same
+   * body always yields the same expressions.
+   */
+  #cachedReturns(
+    callable: PayloadCallable | ts.GetAccessorDeclaration,
+    body: ts.Block,
+  ): ts.Expression[] {
+    const cacheKey = this.#nodeKey(callable);
+    const cached = this.#functionReturnsCache.get(cacheKey);
+    if (cached !== undefined) {
+      return cached;
+    }
+    const returns: ts.Expression[] = [];
+    const collect = (node: ts.Node): void => {
+      if (node !== body && isNestedFunctionBoundary(node)) {
+        return;
+      }
+      if (ts.isReturnStatement(node) && node.expression !== undefined) {
+        returns.push(node.expression);
+        return;
+      }
+      node.forEachChild(collect);
+    };
+    collect(body);
+    this.#functionReturnsCache.set(cacheKey, returns);
+    return returns;
   }
 
   #payloadFieldsFromFunctionBody(
@@ -2710,18 +3019,7 @@ class PermissionAnalyzer {
     if (!ts.isBlock(body)) {
       return this.#payloadFields(body, context, visited, undefined);
     }
-    const returns: ts.Expression[] = [];
-    const collect = (node: ts.Node): void => {
-      if (node !== body && isNestedFunctionBoundary(node)) {
-        return;
-      }
-      if (ts.isReturnStatement(node) && node.expression !== undefined) {
-        returns.push(node.expression);
-        return;
-      }
-      node.forEachChild(collect);
-    };
-    collect(body);
+    const returns = this.#cachedReturns(callable, body);
     if (returns.length === 0) {
       return unknownPayloadFields();
     }
@@ -2775,6 +3073,8 @@ class PermissionAnalyzer {
             } finally {
               visited.delete(key);
             }
+          } else {
+            this.#guardHits += 1;
           }
         }
       }
@@ -2831,6 +3131,7 @@ class PermissionAnalyzer {
     }
     const key = `callable-declaration:${this.#nodeKey(declaration)}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return undefined;
     }
     visited.add(key);
@@ -2887,6 +3188,21 @@ class PermissionAnalyzer {
   }
 
   #resolvePropertyDeclaration(
+    expression: ts.PropertyAccessExpression | ts.ElementAccessExpression,
+  ): ts.Declaration | undefined {
+    // Cache (issue #13): the resolution is deterministic per expression
+    // node — nested property lookups use a fresh cycle-guard set, so
+    // the result never depends on the caller's visited state.
+    const cacheKey = this.#nodeKey(expression);
+    if (this.#propertyDeclarationCache.has(cacheKey)) {
+      return this.#propertyDeclarationCache.get(cacheKey);
+    }
+    const declaration = this.#resolvePropertyDeclarationAt(expression);
+    this.#propertyDeclarationCache.set(cacheKey, declaration);
+    return declaration;
+  }
+
+  #resolvePropertyDeclarationAt(
     expression: ts.PropertyAccessExpression | ts.ElementAccessExpression,
   ): ts.Declaration | undefined {
     const nameNode = ts.isPropertyAccessExpression(expression)
@@ -2948,6 +3264,7 @@ class PermissionAnalyzer {
   ): ts.Declaration | undefined {
     const key = `property:${this.#nodeKey(declaration)}:${propertyName}`;
     if (visited.has(key)) {
+      this.#guardHits += 1;
       return undefined;
     }
     visited.add(key);
@@ -3169,11 +3486,22 @@ class PermissionAnalyzer {
   }
 
   #classesFromType(expression: ts.Expression): Set<string> {
+    // Cache (issue #13): getTypeAtLocation is one of the most expensive
+    // TypeChecker queries, and the same receiver expression is queried
+    // repeatedly across call-site checks. The cached set is copied on
+    // every return because callers may mutate their result (e.g. the
+    // union in #classesFromSyntax).
+    const cacheKey = this.#nodeKey(expression);
+    const cached = this.#typeClassesCache.get(cacheKey);
+    if (cached !== undefined) {
+      return new Set(cached);
+    }
     const classes = new Set<string>();
     let type: ts.Type;
     try {
       type = this.#checker.getTypeAtLocation(expression);
     } catch {
+      this.#typeClassesCache.set(cacheKey, classes);
       return classes;
     }
     const constituents =
@@ -3194,7 +3522,8 @@ class PermissionAnalyzer {
         classes.add(symbol.name);
       }
     }
-    return classes;
+    this.#typeClassesCache.set(cacheKey, classes);
+    return new Set(classes);
   }
 
   #classesFromSyntax(
@@ -3210,6 +3539,7 @@ class PermissionAnalyzer {
       }
       const key = this.#nodeKey(declaration);
       if (visited.has(key)) {
+        this.#guardHits += 1;
         return new Set();
       }
       visited.add(key);
@@ -3412,6 +3742,17 @@ class PermissionAnalyzer {
   }
 
   #discordImportName(identifier: ts.Identifier): string | undefined {
+    // Cache (issue #13): deterministic per identifier node within a scan.
+    const cacheKey = this.#nodeKey(identifier);
+    if (this.#discordNameCache.has(cacheKey)) {
+      return this.#discordNameCache.get(cacheKey);
+    }
+    const name = this.#discordImportNameAt(identifier);
+    this.#discordNameCache.set(cacheKey, name);
+    return name;
+  }
+
+  #discordImportNameAt(identifier: ts.Identifier): string | undefined {
     const symbol = this.#checker.getSymbolAtLocation(identifier);
     const declaration = symbol?.declarations?.[0];
     if (declaration === undefined) {
@@ -3442,6 +3783,22 @@ class PermissionAnalyzer {
   }
 
   #resolveDeclaration(
+    identifier: ts.Identifier,
+  ): ts.Declaration | undefined {
+    // Cache (issue #13): symbol resolution is deterministic per
+    // identifier node within a scan, and hot paths (receiver chains,
+    // mutation targets, payload declarations) re-resolve the same
+    // identifiers constantly.
+    const cacheKey = this.#nodeKey(identifier);
+    if (this.#declarationCache.has(cacheKey)) {
+      return this.#declarationCache.get(cacheKey);
+    }
+    const declaration = this.#resolveDeclarationAt(identifier);
+    this.#declarationCache.set(cacheKey, declaration);
+    return declaration;
+  }
+
+  #resolveDeclarationAt(
     identifier: ts.Identifier,
   ): ts.Declaration | undefined {
     const symbol = this.#checker.getSymbolAtLocation(identifier);
@@ -3478,6 +3835,21 @@ class PermissionAnalyzer {
 
   #nodeKey(node: ts.Node): string {
     return `${node.getSourceFile().fileName}:${node.pos}`;
+  }
+
+  /**
+   * Intern a PayloadContext instance for memo keys (issue #13). Contexts
+   * are filled before being shared and never mutated afterwards, so
+   * instance identity stands in for content identity.
+   */
+  #contextId(context: PayloadContext): number {
+    let id = this.#contextIds.get(context);
+    if (id === undefined) {
+      id = this.#nextContextId;
+      this.#nextContextId += 1;
+      this.#contextIds.set(context, id);
+    }
+    return id;
   }
 
   #location(node: ts.Node): SourceLocation {
