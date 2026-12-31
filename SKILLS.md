@@ -20,11 +20,12 @@ executes the target bot, and never modifies the scanned project.
 1. Confirm the target is Discord.js **v14.x** and Node.js **>= 22**.
    Other Discord.js majors are unsupported until they have dedicated
    compatibility tests.
-2. Find the project's `tsconfig.json`. Lintcord respects that
-   configuration instead of guessing one, and follows project
-   `references` so solution-style configs scan their referenced
-   projects. JavaScript files are analyzed only when the tsconfig
-   includes them with `allowJs`. A configuration that includes no
+2. Find the project's `tsconfig.json` (or `jsconfig.json` for a
+   JavaScript project). Lintcord respects that configuration instead
+   of guessing one, and follows project `references` so
+   solution-style configs scan their referenced projects. A plain
+   JavaScript bot with no config at all is scanned with a built-in
+   `allowJs` configuration. A configuration that includes no
    analyzable files is an exit-2 setup error, never a clean scan.
 3. Do not ask for or use a Discord token. A token is never required for
    this audit, and source code must not be uploaded anywhere to run it.

@@ -86,7 +86,7 @@ Warnings and info findings do not fail the scan by default.
 
 - **Discord.js v14** projects. Other majors are not supported yet.
 - **Node.js 22 or newer.**
-- A `tsconfig.json` describing your project. JavaScript files are analyzed when your config includes them with `allowJs`.
+- A `tsconfig.json` describing your project. JavaScript projects work too: a `jsconfig.json` is respected, and a plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
 
 ## Limitations
 
