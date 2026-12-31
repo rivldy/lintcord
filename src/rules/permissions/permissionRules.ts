@@ -1511,8 +1511,11 @@ class PermissionAnalyzer {
     asOf: ts.Node | undefined,
   ): MemberOptions {
     // Issue #13: bound pathological nesting (conservative dynamic
-    // beyond the cap), mirroring #payloadFields.
+    // beyond the cap), mirroring #payloadFields. The guard hit keeps
+    // the capped result out of the memo: it depends on the caller's
+    // nesting depth, not only on the declaration being evaluated.
     if (this.#optionsDepth >= MAX_OPTIONS_DEPTH) {
+      this.#guardHits += 1;
       return { fields: new Map(), dynamic: true };
     }
     this.#optionsDepth += 1;
@@ -2234,20 +2237,10 @@ class PermissionAnalyzer {
               forceConditional: logicalAssign,
             });
           }
-          // Other identifiers in the target may resolve to other
-          // declarations (the old #assignmentTargets fallback). The
-          // base declaration is excluded: it is already covered by the
-          // setField/unknown branch above, which takes precedence.
-          for (const declaration of patternDeclarations(node.left)) {
-            if (declaration === baseDeclaration) {
-              continue;
-            }
-            add(declaration, {
-              node,
-              kind: "unknown",
-              forceConditional: false,
-            });
-          }
+          // Only the base identifier is a write target here, matching
+          // the old walk: identifiers elsewhere in the target (an
+          // index expression, a nested base) are reads, not writes,
+          // and recording them would change findings semantics.
         } else {
           // Destructuring target: every matching identifier records one
           // unknown write per declaration.
@@ -2609,8 +2602,11 @@ class PermissionAnalyzer {
   ): PayloadFields {
     // Issue #13: bound pathological nesting (conservative unknown
     // beyond the cap) so duplicated nested payloads cannot exhaust
-    // the stack or heap.
+    // the stack or heap. The guard hit keeps the capped result out
+    // of the memo: it depends on the caller's nesting depth, not
+    // only on the declaration being evaluated.
     if (this.#optionsDepth >= MAX_OPTIONS_DEPTH) {
+      this.#guardHits += 1;
       return unknownPayloadFields();
     }
     this.#optionsDepth += 1;
@@ -2731,12 +2727,18 @@ class PermissionAnalyzer {
 
     if (ts.isCallExpression(unwrapped)) {
       if (this.#isMessagePayloadCreate(unwrapped)) {
-        const fields = this.#payloadFields(
-          unwrapped.arguments[1],
-          context,
-          visited,
-          undefined,
-        );
+        // Clone before merging the extra argument below: the base
+        // result may be a memoized object shared with other uses of
+        // the same payload variable, and mutating it would leak the
+        // extra embeds/files into those uses.
+        const fields = {
+          ...this.#payloadFields(
+            unwrapped.arguments[1],
+            context,
+            visited,
+            undefined,
+          ),
+        };
         if (unwrapped.arguments[2] !== undefined) {
           const extra = this.#payloadFields(
             unwrapped.arguments[2],

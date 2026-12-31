@@ -332,3 +332,20 @@ test("DM/guild union composition decides the send permission", () => {
     "PERM024 high Required bot permission: SendMessagesInThreads",
   ]);
 });
+
+test("memoized payload results are not mutated by other uses", () => {
+  const diagnostics = scanFixture("perm2-memo-isolation");
+  assert.deepEqual(ruleIds(diagnostics), [
+    // MessagePayload.create(text, shared, { embeds }): EmbedLinks.
+    "PERM023",
+    "PERM028",
+    "PERM031",
+    // shared alone carries no embeds: the create extra must not
+    // leak through the memo into this send.
+    "PERM023",
+    // indexed read as an index expression is not a write to it:
+    // its embeds stay known.
+    "PERM023",
+    "PERM028",
+  ]);
+});
