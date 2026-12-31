@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.4.6 — 2026-12-31
+
+Crash and performance fix. Resolving a parameter's call sites no
+longer recurses until stack overflow on projects where a recursive
+helper's callback leads back to the same parameter (0.4.5 errored on
+such bots instead of reporting findings). Permission analysis caches
+its hot paths (issue #13): a per-file write index replaces the
+whole-file walk per send call site, payload and member-options
+evaluation is memoized per declaration/callable and use site with a
+cycle-guard taint check and a depth cap bounding pathological
+nesting, and symbol/type lookups are cached, so scan cost no longer
+grows super-linearly on large projects. Findings semantics are
+unchanged; memoized results are isolated from mutation by other
+uses, and depth-capped results are not cached.
+
 ## 0.4.5 — 2026-12-29
 
 Bug-fix release from a full audit of 0.4.4. Intent analysis: `Client`
