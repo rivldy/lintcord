@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Official GitHub Action (`action.yml`) with optional SARIF upload
+for code scanning (issue #39).
+
 Watch mode: `-w/--watch` re-runs the scan on file changes
 (issue #37).
 
