@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Watch mode: `-w/--watch` re-runs the scan on file changes
+(issue #37).
+
 `--format sarif` emits SARIF 2.1.0 for GitHub code scanning
 (issue #35).
 
