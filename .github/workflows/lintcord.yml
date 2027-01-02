@@ -1,0 +1,40 @@
+name: Lintcord (dogfood)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  lintcord:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Build Lintcord from source
+        run: |
+          corepack enable
+          pnpm install --frozen-lockfile
+          pnpm run build
+
+      - name: Scan the clean fixture (must pass)
+        run: node dist/cli/main.js --no-color -p test/fixtures/basic-bot
+
+      - name: Scan the JavaScript fixture as SARIF
+        run: |
+          node dist/cli/main.js -f sarif -p test/fixtures/js-bot > lintcord.sarif || true
+
+      - name: Upload SARIF to code scanning
+        uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: lintcord.sarif
+          category: lintcord-dogfood
