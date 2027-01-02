@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Suppression comments: `lintcord-disable-next-line [RULE...]` and
+`lintcord-disable-line` (issue #33).
+
 `--max-warnings <n>` exits 1 when warnings exceed n; `-q/--quiet`
 shows errors only (issue #31).
 

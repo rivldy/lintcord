@@ -991,3 +991,12 @@ test("--quiet shows errors only and --max-warnings gates the exit code", () => {
     maxWarnings: 3,
   });
 });
+
+test("suppression comments silence matching findings only", () => {
+  const result = scanProject({
+    projectPath: path.join(repoRoot, "test", "fixtures", "suppression-bot"),
+  });
+  const ruleIds = result.diagnostics.map((d) => d.ruleId);
+  assert.ok(!ruleIds.includes("PERM028"));
+  assert.ok(ruleIds.includes("PERM031"));
+});
