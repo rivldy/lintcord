@@ -1,0 +1,45 @@
+name: Lintcord
+description: Static analysis for Discord.js projects - required Gateway intents and bot permissions from source, no token needed.
+author: Akbar Rivaldy
+branding:
+  icon: check-circle
+  color: green
+inputs:
+  project:
+    description: Path to a tsconfig.json/jsconfig.json or a directory containing one (or a plain JavaScript project).
+    required: false
+    default: "."
+  format:
+    description: Output format - text, json, or sarif.
+    required: false
+    default: text
+  sarif-file:
+    description: When set with format sarif, write the SARIF document to this file for code-scanning upload.
+    required: false
+    default: ""
+  max-warnings:
+    description: Fail when warnings exceed this number.
+    required: false
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+    - shell: bash
+      env:
+        INPUT_PROJECT: ${{ inputs.project }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_MAX_WARNINGS: ${{ inputs.max-warnings }}
+      run: |
+        args=(--project "$INPUT_PROJECT" --format "$INPUT_FORMAT" --no-color)
+        if [ -n "$INPUT_MAX_WARNINGS" ]; then
+          args+=(--max-warnings "$INPUT_MAX_WARNINGS")
+        fi
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          npx --yes lintcord@latest "${args[@]}" > "$INPUT_SARIF_FILE"
+        else
+          npx --yes lintcord@latest "${args[@]}"
+        fi

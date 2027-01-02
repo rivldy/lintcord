@@ -105,6 +105,32 @@ process.exitCode = exitCodeForDiagnostics(result.diagnostics);
 
 `scanProject` is synchronous and returns structured `diagnostics` if you want to process findings yourself. It throws `ProjectLoadError` when the project cannot be loaded, the programmatic equivalent of exit code `2`. Both `import` and `require` work.
 
+## GitHub Action
+
+Run Lintcord in CI with one step, and optionally upload SARIF to code scanning:
+
+```yaml
+name: Lintcord
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  lintcord:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rivldy/lintcord@main
+        with:
+          project: .
+          format: sarif
+          sarif-file: lintcord.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: lintcord.sarif
+```
+
 ## Requirements
 
 - **Discord.js v14** projects. Other majors are not supported yet.
