@@ -2,6 +2,7 @@
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { compareWithInstalled, loadInstalledConfig } from "../analysis/compare.js";
+import { buildInviteUrl } from "../analysis/invite.js";
 import { scanProject } from "../analysis/scan.js";
 import { exitCodeForDiagnostics } from "../diagnostics/types.js";
 import { formatDiagnosticsJson } from "../formatters/json.js";
@@ -76,6 +77,10 @@ export function main(
           );
           return exitCodeForDiagnostics(result.diagnostics);
         }
+        const inviteLine =
+          action.inviteClientId !== undefined
+            ? `Invite URL: ${buildInviteUrl(result.diagnostics, action.inviteClientId)}\n`
+            : "";
         process.stdout.write(
           formatDiagnostics(result.diagnostics, {
             color: useColor,
@@ -84,7 +89,7 @@ export function main(
               : {}),
             sourceFileCount: result.sourceFileCount,
             durationMs: performance.now() - startedAt,
-          }),
+          }) + inviteLine,
         );
         return exitCodeForDiagnostics(result.diagnostics);
       }
