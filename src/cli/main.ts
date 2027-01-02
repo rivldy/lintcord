@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
+import { compareWithInstalled, loadInstalledConfig } from "../analysis/compare.js";
 import { scanProject } from "../analysis/scan.js";
 import { exitCodeForDiagnostics } from "../diagnostics/types.js";
 import { formatDiagnosticsJson } from "../formatters/json.js";
@@ -53,6 +54,15 @@ export function main(
           });
         } finally {
           stopSpinner();
+        }
+        if (action.comparePath !== undefined) {
+          result = {
+            ...result,
+            diagnostics: compareWithInstalled(
+              result.diagnostics,
+              loadInstalledConfig(action.comparePath),
+            ),
+          };
         }
         const useColor =
           action.color ??

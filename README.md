@@ -68,6 +68,7 @@ lintcord --project ./tsconfig.json
 lintcord --project ./packages/bot   # or -p ./packages/bot
 lintcord --no-color
 lintcord --format json            # machine-readable output for CI (or -f json)
+lintcord --compare installed.json # diff against installed intents/permissions
 lintcord --help
 ```
 
@@ -82,6 +83,8 @@ Exit codes, handy for CI:
 | `2` | Usage, project configuration, or analysis setup error. |
 
 Warnings and info findings do not fail the scan by default.
+
+`--compare installed.json` diffs findings against what you already installed (`{"intents": ["Guilds", ...], "permissions": ["ViewChannel", ...]}` or a permission bitfield integer): satisfied findings disappear, installed extras are reported as info, so a clean scan means your configuration is exact.
 
 `--format json` prints one JSON document instead of the panels: a `schemaVersion`, a `summary` with finding/error/warning/info counts and files scanned, and the structured `diagnostics` array in the same deterministic order. Exit codes are unchanged, and JSON mode never emits color or progress output.
 

@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+Comparison mode: `--compare <file.json>` drops findings already
+satisfied by the installed intents/permissions and reports installed
+extras as info (issue #25).
+
 Short flags: `-p` for `--project` and `-f` for `--format`, with the
 same validation as the long forms (issue #23).
 

@@ -10,6 +10,7 @@ export type CliAction =
       projectPath?: string;
       color?: boolean;
       format?: OutputFormat;
+      comparePath?: string;
     }
   | { kind: "help" }
   | { kind: "version" };
@@ -32,6 +33,8 @@ Options:
                     Output format: text (default) or json. JSON prints one
                     machine-readable document with a summary and the
                     structured diagnostics; exit codes are unchanged.
+  --compare <path>  JSON file with installed intents/permissions; findings
+                    already satisfied are dropped, extras reported as info.
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.
@@ -51,6 +54,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
   let projectPath: string | undefined;
   let color: boolean | undefined;
   let format: OutputFormat | undefined;
+  let comparePath: string | undefined;
   // The first --help/--version wins, but only after every argument has
   // been validated: `--help --bogus` is a usage error, not help.
   let special: "help" | "version" | undefined;
@@ -119,6 +123,18 @@ export function parseArgs(argv: readonly string[]): CliAction {
       setFormat(value);
       continue;
     }
+    if (arg === "--compare" || arg.startsWith("--compare=")) {
+      const value = arg === "--compare" ? argv[index + 1] : arg.slice("--compare=".length);
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        throw new UsageError("--compare requires a path argument.");
+      }
+      if (comparePath !== undefined) {
+        throw new UsageError("--compare may only be given once.");
+      }
+      comparePath = value;
+      if (arg === "--compare") index += 1;
+      continue;
+    }
     if (arg === "--no-color") {
       color = false;
       continue;
@@ -134,5 +150,6 @@ export function parseArgs(argv: readonly string[]): CliAction {
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(color !== undefined ? { color } : {}),
     ...(format !== undefined ? { format } : {}),
+    ...(comparePath !== undefined ? { comparePath } : {}),
   };
 }
