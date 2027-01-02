@@ -1,5 +1,6 @@
 #!/usr/bin/env node
-import { readFileSync, realpathSync } from "node:fs";
+import { readFileSync, realpathSync, watch } from "node:fs";
+import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { compareWithInstalled, loadInstalledConfig } from "../analysis/compare.js";
 import { buildInviteUrl } from "../analysis/invite.js";
@@ -43,6 +44,62 @@ export function main(
         process.stdout.write(`${readVersion()}\n`);
         return 0;
       case "scan": {
+        if (action.watch === true) {
+          return watchScan(action, cwd);
+        }
+        return runScan(action, cwd);
+      }
+    }
+  } catch (error) {
+    if (error instanceof UsageError) {
+      process.stderr.write(`lintcord: ${error.message}\n\n${HELP_TEXT}`);
+      return 2;
+    }
+    if (error instanceof ProjectLoadError) {
+      process.stderr.write(`lintcord: ${error.message}\n`);
+      return 2;
+    }
+    const message = error instanceof Error ? error.message : String(error);
+    process.stderr.write(`lintcord: ${message}\n`);
+    return 2;
+  }
+}
+
+
+function watchScan(
+  action: Extract<ReturnType<typeof parseArgs>, { kind: "scan" }>,
+  cwd: string,
+): number {
+  const root = action.projectPath !== undefined
+    ? path.resolve(cwd, action.projectPath)
+    : cwd;
+  const watchRoot = root.endsWith(".json") ? path.dirname(root) : root;
+  const run = () => {
+    try {
+      runScan(action, cwd);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      process.stderr.write(`lintcord: ${message}\n`);
+    }
+    process.stdout.write("Watching for changes… (Ctrl+C to stop)\n");
+  };
+  run();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  watch(watchRoot, { recursive: true }, (_event, filename) => {
+    if (filename === null) return;
+    const parts = filename.split(path.sep);
+    if (parts.some((part) => part === "node_modules" || part.startsWith("."))) return;
+    if (!/\.(ts|tsx|mts|cts|js|mjs|cjs|jsx|json)$/.test(filename)) return;
+    clearTimeout(timer);
+    timer = setTimeout(run, 200);
+  });
+  return 0;
+}
+
+function runScan(
+  action: Extract<ReturnType<typeof parseArgs>, { kind: "scan" }>,
+  cwd: string,
+): number {
         const startedAt = performance.now();
         const stopSpinner =
           action.format === "json" || action.format === "sarif" ? () => {} : startSpinner();
@@ -113,21 +170,6 @@ export function main(
           }) + inviteLine,
         );
         return exitCode;
-      }
-    }
-  } catch (error) {
-    if (error instanceof UsageError) {
-      process.stderr.write(`lintcord: ${error.message}\n\n${HELP_TEXT}`);
-      return 2;
-    }
-    if (error instanceof ProjectLoadError) {
-      process.stderr.write(`lintcord: ${error.message}\n`);
-      return 2;
-    }
-    const message = error instanceof Error ? error.message : String(error);
-    process.stderr.write(`lintcord: ${message}\n`);
-    return 2;
-  }
 }
 
 const entryPoint = process.argv[1];

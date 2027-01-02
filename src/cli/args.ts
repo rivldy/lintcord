@@ -14,6 +14,7 @@ export type CliAction =
       inviteClientId?: string;
       maxWarnings?: number;
       quiet?: boolean;
+      watch?: boolean;
     }
   | { kind: "help" }
   | { kind: "version" };
@@ -43,6 +44,7 @@ Options:
   --max-warnings <n>
                     Exit 1 when warnings exceed n (default: unlimited).
   -q, --quiet       Show errors only.
+  -w, --watch       Re-run on file changes (text format only).
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.
@@ -66,6 +68,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
   let inviteClientId: string | undefined;
   let maxWarnings: number | undefined;
   let quiet: boolean | undefined;
+  let watch: boolean | undefined;
   // The first --help/--version wins, but only after every argument has
   // been validated: `--help --bogus` is a usage error, not help.
   let special: "help" | "version" | undefined;
@@ -174,6 +177,10 @@ export function parseArgs(argv: readonly string[]): CliAction {
       quiet = true;
       continue;
     }
+    if (arg === "--watch" || arg === "-w") {
+      watch = true;
+      continue;
+    }
     if (arg === "--no-color") {
       color = false;
       continue;
@@ -181,6 +188,9 @@ export function parseArgs(argv: readonly string[]): CliAction {
     throw new UsageError(`Unknown argument: ${arg}`);
   }
 
+  if (watch === true && format !== undefined && format !== "text") {
+    throw new UsageError("--watch only supports the text format.");
+  }
   if (special !== undefined) {
     return { kind: special };
   }
@@ -193,5 +203,6 @@ export function parseArgs(argv: readonly string[]): CliAction {
     ...(inviteClientId !== undefined ? { inviteClientId } : {}),
     ...(maxWarnings !== undefined ? { maxWarnings } : {}),
     ...(quiet !== undefined ? { quiet } : {}),
+    ...(watch !== undefined ? { watch } : {}),
   };
 }

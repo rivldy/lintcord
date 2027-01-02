@@ -1009,3 +1009,8 @@ test("CLI --format sarif emits SARIF 2.1.0 with rules and results", () => {
   assert.ok(document.runs[0].results.length >= 5);
   assert.equal(result.status, 1);
 });
+
+test("parseArgs accepts --watch and rejects it with json/sarif", () => {
+  assert.deepEqual(parseArgs(["-w"]), { kind: "scan", watch: true });
+  assert.throws(() => parseArgs(["--watch", "-f", "json"]), UsageError);
+});
