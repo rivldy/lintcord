@@ -1,3 +1,5 @@
+![Lintcord](https://github.com/user-attachments/assets/55631f90-8e39-4c12-9fbd-1ffc516676f2)
+
 # Lintcord
 
 [![npm version](https://img.shields.io/npm/v/lintcord.svg)](https://www.npmjs.com/package/lintcord)
