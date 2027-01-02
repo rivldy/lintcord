@@ -15,9 +15,11 @@ Usage:
   lintcord --version
 
 Options:
-  --project <path>  Path to a tsconfig.json file, or a directory containing
-                    one. Defaults to the nearest tsconfig.json at or above
-                    the current directory.
+  --project <path>  Path to a tsconfig.json or jsconfig.json file, or a
+                    directory containing one. Defaults to the nearest
+                    tsconfig.json or jsconfig.json at or above the current
+                    directory. A plain JavaScript project with no config
+                    is scanned with a built-in allowJs configuration.
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.

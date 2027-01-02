@@ -63,14 +63,14 @@ pnpm exec lintcord     # or: npx lintcord
 ## Usage
 
 ```sh
-lintcord                          # scan the nearest tsconfig.json project
+lintcord                          # scan the nearest tsconfig/jsconfig project
 lintcord --project ./tsconfig.json
 lintcord --project ./packages/bot
 lintcord --no-color
 lintcord --help
 ```
 
-`--project` accepts a `tsconfig.json` path or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` at or above the current directory, and follows project references.
+`--project` accepts a `tsconfig.json` or `jsconfig.json` path, or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` or `jsconfig.json` at or above the current directory, and follows project references. A plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
 
 Exit codes, handy for CI:
 
@@ -81,6 +81,22 @@ Exit codes, handy for CI:
 | `2` | Usage, project configuration, or analysis setup error. |
 
 Warnings and info findings do not fail the scan by default.
+
+## Programmatic API
+
+Lintcord can also run from your own build script, so the scan happens automatically when you compile:
+
+```js
+import { scanProject, formatDiagnostics, exitCodeForDiagnostics } from "lintcord";
+
+const result = scanProject({ cwd: process.cwd() });
+console.log(formatDiagnostics(result.diagnostics, {
+  sourceFileCount: result.sourceFileCount,
+}));
+process.exitCode = exitCodeForDiagnostics(result.diagnostics);
+```
+
+`scanProject` is synchronous and returns structured `diagnostics` if you want to process findings yourself. It throws `ProjectLoadError` when the project cannot be loaded, the programmatic equivalent of exit code `2`. Both `import` and `require` work.
 
 ## Requirements
 
@@ -96,6 +112,7 @@ Lintcord only sees statically visible code. Dynamic intent configuration, dynami
 
 - [SKILLS.md](SKILLS.md) — how to run Lintcord and interpret its findings, including for AI coding agents.
 - [AGENTS.md](AGENTS.md) — the accuracy rules every Lintcord rule must satisfy.
+- [UI-UX.md](UI-UX.md) — the CLI user-experience guardrails.
 - [CHANGELOG.md](CHANGELOG.md) — what changed in each release.
 
 ## Development
