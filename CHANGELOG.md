@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+Short flags: `-p` for `--project` and `-f` for `--format`, with the
+same validation as the long forms (issue #23).
+
 Text output now ends with a Conclusion panel listing the missing
 intents and required permissions deduplicated (any-of alternatives
 kept as alternatives, privileged intents flagged), and the

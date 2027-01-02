@@ -930,3 +930,20 @@ test("formatter labels carry distinct colors only when color is on", () => {
   const plain = formatDiagnostics([diagnostic]);
   assert.ok(!plain.includes("\u001b["));
 });
+
+test("parseArgs accepts -p and -f short flags with long-form validation", () => {
+  assert.deepEqual(parseArgs(["-p", "./bot", "-f", "json"]), {
+    kind: "scan",
+    projectPath: "./bot",
+    format: "json",
+  });
+  assert.deepEqual(parseArgs(["-p=./bot", "-f=text"]), {
+    kind: "scan",
+    projectPath: "./bot",
+    format: "text",
+  });
+  assert.throws(() => parseArgs(["-p"]), UsageError);
+  assert.throws(() => parseArgs(["-f", "yaml"]), UsageError);
+  assert.throws(() => parseArgs(["-p", "a", "--project", "b"]), UsageError);
+  assert.throws(() => parseArgs(["-f", "json", "--format", "text"]), UsageError);
+});
