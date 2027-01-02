@@ -111,6 +111,8 @@ process.exitCode = exitCodeForDiagnostics(result.diagnostics);
 - **Node.js 22 or newer.**
 - A `tsconfig.json` describing your project. JavaScript projects work too: a `jsconfig.json` is respected, and a plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
 
+Intentional exceptions can be silenced per line: `// lintcord-disable-next-line PERM028`, or without rule IDs to silence every rule on that line (`lintcord-disable-line` applies to its own line).
+
 ## Limitations
 
 Lintcord only sees statically visible code. Dynamic intent configuration, dynamically named events, and unresolved receivers are reported as unknown or not at all — never as definite failures. A permission finding states what your code requires; it is not proof of what your bot currently has in a live server, and not proof of the cause of a Discord API `50013` error.
