@@ -120,7 +120,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: rivldy/lintcord@main
+      - uses: rivldy/lintcord@v0.5.0
         with:
           project: .
           format: sarif
