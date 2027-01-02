@@ -6,6 +6,7 @@ import { buildInviteUrl } from "../analysis/invite.js";
 import { scanProject } from "../analysis/scan.js";
 import { exitCodeForDiagnostics } from "../diagnostics/types.js";
 import { formatDiagnosticsJson } from "../formatters/json.js";
+import { formatDiagnosticsSarif } from "../formatters/sarif.js";
 import { formatDiagnostics } from "../formatters/text.js";
 import { ProjectLoadError } from "../project/loadProject.js";
 import { HELP_TEXT, parseArgs, UsageError } from "./args.js";
@@ -44,7 +45,7 @@ export function main(
       case "scan": {
         const startedAt = performance.now();
         const stopSpinner =
-          action.format === "json" ? () => {} : startSpinner();
+          action.format === "json" || action.format === "sarif" ? () => {} : startSpinner();
         let result;
         try {
           result = scanProject({
@@ -83,6 +84,12 @@ export function main(
           action.color ??
           (process.stdout.isTTY === true &&
             process.env.NO_COLOR === undefined);
+        if (action.format === "sarif") {
+          process.stdout.write(
+            formatDiagnosticsSarif(result.diagnostics, readVersion()),
+          );
+          return exitCode;
+        }
         if (action.format === "json") {
           process.stdout.write(
             formatDiagnosticsJson(result.diagnostics, {

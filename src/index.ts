@@ -27,3 +27,4 @@ export {
   type LoadProjectOptions,
 } from "./project/loadProject.js";
 export { buildInviteUrl, requiredPermissionNames } from "./analysis/invite.js";
+export { formatDiagnosticsSarif } from "./formatters/sarif.js";

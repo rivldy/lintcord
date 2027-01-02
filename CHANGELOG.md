@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+`--format sarif` emits SARIF 2.1.0 for GitHub code scanning
+(issue #35).
+
 Suppression comments: `lintcord-disable-next-line [RULE...]` and
 `lintcord-disable-line` (issue #33).
 
