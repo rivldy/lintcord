@@ -947,3 +947,15 @@ test("parseArgs accepts -p and -f short flags with long-form validation", () => 
   assert.throws(() => parseArgs(["-p", "a", "--project", "b"]), UsageError);
   assert.throws(() => parseArgs(["-f", "json", "--format", "text"]), UsageError);
 });
+
+test("compare mode drops satisfied findings and reports extras as info", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lintcord-compare-"));
+  const file = path.join(dir, "installed.json");
+  writeFileSync(file, JSON.stringify({ intents: ["GuildMembers", "GuildMessages", "GuildPresences"], permissions: 1024 }));
+  const result = runCli(["--no-color", "-p", path.join(repoRoot, "test", "fixtures", "js-bot"), "--compare", file]);
+  assert.match(result.stdout, /Installed intent not required by the code: GuildPresences/);
+  assert.doesNotMatch(result.stdout, /Missing Gateway intent/);
+  assert.doesNotMatch(result.stdout, /Required bot permission: ViewChannel/);
+  assert.match(result.stdout, /EmbedLinks/);
+  rmSync(dir, { recursive: true, force: true });
+});

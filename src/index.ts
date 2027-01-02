@@ -1,5 +1,10 @@
 export { scanProject, type ScanResult } from "./analysis/scan.js";
 export {
+  compareWithInstalled,
+  loadInstalledConfig,
+  type InstalledConfig,
+} from "./analysis/compare.js";
+export {
   compareDiagnostics,
   exitCodeForDiagnostics,
   sortDiagnostics,
