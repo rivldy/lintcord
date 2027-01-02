@@ -1,6 +1,14 @@
 # Changelog
 
-## Unreleased
+## 0.5.0 — 2027-01-02
+
+JavaScript projects are now first-class: a plain JavaScript bot with
+no config at all is scanned with a synthesized in-memory `allowJs`
+configuration (nothing written to the project), `jsconfig.json` is
+respected including via `--project`, and CommonJS and ESModule both
+work. Reading `message.content` in an untyped handler reports the
+missing MessageContent intent even when the guild message intent is
+also missing.
 
 Official GitHub Action (`action.yml`) with optional SARIF upload
 for code scanning (issue #39).
