@@ -112,7 +112,6 @@ Lintcord only sees statically visible code. Dynamic intent configuration, dynami
 
 - [SKILLS.md](SKILLS.md) — how to run Lintcord and interpret its findings, including for AI coding agents.
 - [AGENTS.md](AGENTS.md) — the accuracy rules every Lintcord rule must satisfy.
-- [UI-UX.md](UI-UX.md) — the CLI user-experience guardrails.
 - [CHANGELOG.md](CHANGELOG.md) — what changed in each release.
 
 ## Development

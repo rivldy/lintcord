@@ -6,8 +6,7 @@ CLI help now mentions `jsconfig.json` and scanning a plain JavaScript
 project with no config, matching the README and actual behavior. The
 README documents the programmatic API (`scanProject`,
 `formatDiagnostics`, `exitCodeForDiagnostics`) for running the scan
-from a build script, and `UI-UX.md` records the CLI user-experience
-guardrails (issue #17).
+from a build script (issue #17).
 
 ## 0.4.6 — 2026-12-31
 
