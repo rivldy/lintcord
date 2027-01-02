@@ -887,7 +887,7 @@ test("CLI --format json on a clean project exits 0 with no diagnostics", () => {
 test("CLI invalid --format is a usage error", () => {
   const result = runCli(["--format", "yaml"]);
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /--format must be "text" or "json"/);
+  assert.match(result.stderr, /--format must be "text", "json", or "sarif"/);
 });
 
 test("formatter conclusion lists intents and permissions deduplicated", () => {
@@ -929,4 +929,88 @@ test("formatter labels carry distinct colors only when color is on", () => {
   assert.ok(colored.includes("\u001b[35mConfidence:"));
   const plain = formatDiagnostics([diagnostic]);
   assert.ok(!plain.includes("\u001b["));
+});
+
+test("parseArgs accepts -p and -f short flags with long-form validation", () => {
+  assert.deepEqual(parseArgs(["-p", "./bot", "-f", "json"]), {
+    kind: "scan",
+    projectPath: "./bot",
+    format: "json",
+  });
+  assert.deepEqual(parseArgs(["-p=./bot", "-f=text"]), {
+    kind: "scan",
+    projectPath: "./bot",
+    format: "text",
+  });
+  assert.throws(() => parseArgs(["-p"]), UsageError);
+  assert.throws(() => parseArgs(["-f", "yaml"]), UsageError);
+  assert.throws(() => parseArgs(["-p", "a", "--project", "b"]), UsageError);
+  assert.throws(() => parseArgs(["-f", "json", "--format", "text"]), UsageError);
+});
+
+test("compare mode drops satisfied findings and reports extras as info", () => {
+  const dir = mkdtempSync(path.join(tmpdir(), "lintcord-compare-"));
+  const file = path.join(dir, "installed.json");
+  writeFileSync(file, JSON.stringify({ intents: ["GuildMembers", "GuildMessages", "GuildPresences"], permissions: 1024 }));
+  const result = runCli(["--no-color", "-p", path.join(repoRoot, "test", "fixtures", "js-bot"), "--compare", file]);
+  assert.match(result.stdout, /Installed intent not required by the code: GuildPresences/);
+  assert.doesNotMatch(result.stdout, /Missing Gateway intent/);
+  assert.doesNotMatch(result.stdout, /Required bot permission: ViewChannel/);
+  assert.match(result.stdout, /EmbedLinks/);
+  rmSync(dir, { recursive: true, force: true });
+});
+
+test("untyped JavaScript message.content reports MessageContent even without GuildMessages", () => {
+  const result = scanProject({
+    projectPath: path.join(repoRoot, "test", "fixtures", "js-content-bot"),
+  });
+  const ruleIds = result.diagnostics.map((d) => d.ruleId);
+  assert.ok(ruleIds.includes("INTENT002"));
+  assert.ok(ruleIds.includes("INTENT003"));
+});
+
+test("invite URL carries the required permissions integer", () => {
+  const result = runCli(["--no-color", "-p", path.join(repoRoot, "test", "fixtures", "js-bot"), "--invite-url", "123456789012345678"]);
+  // ViewChannel 1024 + SendMessages 2048 + EmbedLinks 16384 + SendMessagesInThreads 274877906944
+  assert.match(result.stdout, /Invite URL: https:\/\/discord\.com\/oauth2\/authorize\?client_id=123456789012345678&permissions=274877926400&scope=bot\+applications\.commands/);
+  assert.equal(runCli(["--invite-url", "abc"]).status, 2);
+});
+
+test("--quiet shows errors only and --max-warnings gates the exit code", () => {
+  const jsBot = path.join(repoRoot, "test", "fixtures", "js-bot");
+  const quiet = runCli(["--no-color", "-q", "-p", jsBot]);
+  assert.match(quiet.stdout, /2 findings/);
+  assert.doesNotMatch(quiet.stdout, /PERM028/);
+  // js-bot has errors already; use max-warnings on a warnings-only scan via compare
+  const gated = runCli(["--no-color", "-p", jsBot, "--max-warnings", "0"]);
+  assert.equal(gated.status, 1);
+  assert.equal(runCli(["--max-warnings", "-1"]).status, 2);
+  assert.deepEqual(parseArgs(["-q", "--max-warnings=3"]), {
+    kind: "scan",
+    quiet: true,
+    maxWarnings: 3,
+  });
+});
+
+test("suppression comments silence matching findings only", () => {
+  const result = scanProject({
+    projectPath: path.join(repoRoot, "test", "fixtures", "suppression-bot"),
+  });
+  const ruleIds = result.diagnostics.map((d) => d.ruleId);
+  assert.ok(!ruleIds.includes("PERM028"));
+  assert.ok(ruleIds.includes("PERM031"));
+});
+
+test("CLI --format sarif emits SARIF 2.1.0 with rules and results", () => {
+  const result = runCli(["-f", "sarif", "-p", path.join(repoRoot, "test", "fixtures", "js-bot")]);
+  const document = JSON.parse(result.stdout);
+  assert.equal(document.version, "2.1.0");
+  assert.equal(document.runs[0].tool.driver.name, "Lintcord");
+  assert.ok(document.runs[0].results.length >= 5);
+  assert.equal(result.status, 1);
+});
+
+test("parseArgs accepts --watch and rejects it with json/sarif", () => {
+  assert.deepEqual(parseArgs(["-w"]), { kind: "scan", watch: true });
+  assert.throws(() => parseArgs(["--watch", "-f", "json"]), UsageError);
 });

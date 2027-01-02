@@ -9,6 +9,7 @@ import {
   type LoadProjectOptions,
 } from "../project/loadProject.js";
 import { runRules } from "../rules/index.js";
+import { applySuppressions } from "./suppress.js";
 
 export interface ScanResult {
   /** Directory containing the resolved `tsconfig.json`. */
@@ -31,7 +32,7 @@ export function scanProject(options: LoadProjectOptions = {}): ScanResult {
   const project = loadProject(options);
   let diagnostics: Diagnostic[];
   try {
-    diagnostics = sortDiagnostics(runRules(project));
+    diagnostics = sortDiagnostics(applySuppressions(runRules(project), project));
   } catch (error) {
     // Rule traversal recurses over the AST, so a file with an extremely
     // deep expression (for example a binary-operator chain thousands of

@@ -1,5 +1,10 @@
 export { scanProject, type ScanResult } from "./analysis/scan.js";
 export {
+  compareWithInstalled,
+  loadInstalledConfig,
+  type InstalledConfig,
+} from "./analysis/compare.js";
+export {
   compareDiagnostics,
   exitCodeForDiagnostics,
   sortDiagnostics,
@@ -21,3 +26,5 @@ export {
   type LoadedProject,
   type LoadProjectOptions,
 } from "./project/loadProject.js";
+export { buildInviteUrl, requiredPermissionNames } from "./analysis/invite.js";
+export { formatDiagnosticsSarif } from "./formatters/sarif.js";

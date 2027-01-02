@@ -2,6 +2,36 @@
 
 ## Unreleased
 
+Official GitHub Action (`action.yml`) with optional SARIF upload
+for code scanning (issue #39).
+
+Watch mode: `-w/--watch` re-runs the scan on file changes
+(issue #37).
+
+`--format sarif` emits SARIF 2.1.0 for GitHub code scanning
+(issue #35).
+
+Suppression comments: `lintcord-disable-next-line [RULE...]` and
+`lintcord-disable-line` (issue #33).
+
+`--max-warnings <n>` exits 1 when warnings exceed n; `-q/--quiet`
+shows errors only (issue #31).
+
+`--invite-url <clientId>` prints a Discord invite URL with the
+required permissions integer filled in (issue #29).
+
+Reading `message.content` (or other gated fields) in a handler now
+reports the missing MessageContent intent even when the guild message
+intent is also missing, closing the untyped-JavaScript gap from
+issue #27.
+
+Comparison mode: `--compare <file.json>` drops findings already
+satisfied by the installed intents/permissions and reports installed
+extras as info (issue #25).
+
+Short flags: `-p` for `--project` and `-f` for `--format`, with the
+same validation as the long forms (issue #23).
+
 Text output now ends with a Conclusion panel listing the missing
 intents and required permissions deduplicated (any-of alternatives
 kept as alternatives, privileged intents flagged), and the

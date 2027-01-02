@@ -65,13 +65,15 @@ pnpm exec lintcord     # or: npx lintcord
 ```sh
 lintcord                          # scan the nearest tsconfig/jsconfig project
 lintcord --project ./tsconfig.json
-lintcord --project ./packages/bot
+lintcord --project ./packages/bot   # or -p ./packages/bot
 lintcord --no-color
-lintcord --format json            # machine-readable output for CI
+lintcord --format json            # machine-readable output for CI (or -f json)
+lintcord --compare installed.json # diff against installed intents/permissions
+lintcord --invite-url <clientId>  # invite URL with required permissions
 lintcord --help
 ```
 
-`--project` accepts a `tsconfig.json` or `jsconfig.json` path, or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` or `jsconfig.json` at or above the current directory, and follows project references. A plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
+`--project` accepts a `tsconfig.json` or `jsconfig.json` path, or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` or `jsconfig.json` at or above the current directory, and follows project references. A plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration, including `message.content` detection in untyped handlers.
 
 Exit codes, handy for CI:
 
@@ -81,7 +83,9 @@ Exit codes, handy for CI:
 | `1` | Scan completed; at least one error-severity finding. |
 | `2` | Usage, project configuration, or analysis setup error. |
 
-Warnings and info findings do not fail the scan by default.
+Warnings and info findings do not fail the scan by default; `--max-warnings <n>` makes excess warnings exit `1`, and `-q/--quiet` shows errors only.
+
+`--compare installed.json` diffs findings against what you already installed (`{"intents": ["Guilds", ...], "permissions": ["ViewChannel", ...]}` or a permission bitfield integer): satisfied findings disappear, installed extras are reported as info, so a clean scan means your configuration is exact.
 
 `--format json` prints one JSON document instead of the panels: a `schemaVersion`, a `summary` with finding/error/warning/info counts and files scanned, and the structured `diagnostics` array in the same deterministic order. Exit codes are unchanged, and JSON mode never emits color or progress output.
 
@@ -101,11 +105,39 @@ process.exitCode = exitCodeForDiagnostics(result.diagnostics);
 
 `scanProject` is synchronous and returns structured `diagnostics` if you want to process findings yourself. It throws `ProjectLoadError` when the project cannot be loaded, the programmatic equivalent of exit code `2`. Both `import` and `require` work.
 
+## GitHub Action
+
+Run Lintcord in CI with one step, and optionally upload SARIF to code scanning:
+
+```yaml
+name: Lintcord
+on: [push, pull_request]
+permissions:
+  contents: read
+  security-events: write
+jobs:
+  lintcord:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rivldy/lintcord@main
+        with:
+          project: .
+          format: sarif
+          sarif-file: lintcord.sarif
+      - uses: github/codeql-action/upload-sarif@v3
+        if: always()
+        with:
+          sarif_file: lintcord.sarif
+```
+
 ## Requirements
 
 - **Discord.js v14** projects. Other majors are not supported yet.
 - **Node.js 22 or newer.**
 - A `tsconfig.json` describing your project. JavaScript projects work too: a `jsconfig.json` is respected, and a plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
+
+Intentional exceptions can be silenced per line: `// lintcord-disable-next-line PERM028`, or without rule IDs to silence every rule on that line (`lintcord-disable-line` applies to its own line).
 
 ## Limitations
 
