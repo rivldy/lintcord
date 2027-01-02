@@ -69,6 +69,7 @@ lintcord --project ./packages/bot   # or -p ./packages/bot
 lintcord --no-color
 lintcord --format json            # machine-readable output for CI (or -f json)
 lintcord --compare installed.json # diff against installed intents/permissions
+lintcord --invite-url <clientId>  # invite URL with required permissions
 lintcord --help
 ```
 

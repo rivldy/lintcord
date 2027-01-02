@@ -11,6 +11,7 @@ export type CliAction =
       color?: boolean;
       format?: OutputFormat;
       comparePath?: string;
+      inviteClientId?: string;
     }
   | { kind: "help" }
   | { kind: "version" };
@@ -35,6 +36,8 @@ Options:
                     structured diagnostics; exit codes are unchanged.
   --compare <path>  JSON file with installed intents/permissions; findings
                     already satisfied are dropped, extras reported as info.
+  --invite-url <id> Also print an invite URL for this client ID with the
+                    required permissions integer filled in.
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.
@@ -55,6 +58,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
   let color: boolean | undefined;
   let format: OutputFormat | undefined;
   let comparePath: string | undefined;
+  let inviteClientId: string | undefined;
   // The first --help/--version wins, but only after every argument has
   // been validated: `--help --bogus` is a usage error, not help.
   let special: "help" | "version" | undefined;
@@ -135,6 +139,18 @@ export function parseArgs(argv: readonly string[]): CliAction {
       if (arg === "--compare") index += 1;
       continue;
     }
+    if (arg === "--invite-url" || arg.startsWith("--invite-url=")) {
+      const value = arg === "--invite-url" ? argv[index + 1] : arg.slice("--invite-url=".length);
+      if (value === undefined || !/^\d+$/.test(value)) {
+        throw new UsageError("--invite-url requires a numeric client ID.");
+      }
+      if (inviteClientId !== undefined) {
+        throw new UsageError("--invite-url may only be given once.");
+      }
+      inviteClientId = value;
+      if (arg === "--invite-url") index += 1;
+      continue;
+    }
     if (arg === "--no-color") {
       color = false;
       continue;
@@ -151,5 +167,6 @@ export function parseArgs(argv: readonly string[]): CliAction {
     ...(color !== undefined ? { color } : {}),
     ...(format !== undefined ? { format } : {}),
     ...(comparePath !== undefined ? { comparePath } : {}),
+    ...(inviteClientId !== undefined ? { inviteClientId } : {}),
   };
 }

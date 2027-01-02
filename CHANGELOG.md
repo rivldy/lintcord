@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+`--invite-url <clientId>` prints a Discord invite URL with the
+required permissions integer filled in (issue #29).
+
 Reading `message.content` (or other gated fields) in a handler now
 reports the missing MessageContent intent even when the guild message
 intent is also missing, closing the untyped-JavaScript gap from

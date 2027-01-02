@@ -968,3 +968,10 @@ test("untyped JavaScript message.content reports MessageContent even without Gui
   assert.ok(ruleIds.includes("INTENT002"));
   assert.ok(ruleIds.includes("INTENT003"));
 });
+
+test("invite URL carries the required permissions integer", () => {
+  const result = runCli(["--no-color", "-p", path.join(repoRoot, "test", "fixtures", "js-bot"), "--invite-url", "123456789012345678"]);
+  // ViewChannel 1024 + SendMessages 2048 + EmbedLinks 16384 + SendMessagesInThreads 274877906944
+  assert.match(result.stdout, /Invite URL: https:\/\/discord\.com\/oauth2\/authorize\?client_id=123456789012345678&permissions=274877926400&scope=bot\+applications\.commands/);
+  assert.equal(runCli(["--invite-url", "abc"]).status, 2);
+});
