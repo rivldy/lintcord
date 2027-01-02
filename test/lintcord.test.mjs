@@ -959,3 +959,12 @@ test("compare mode drops satisfied findings and reports extras as info", () => {
   assert.match(result.stdout, /EmbedLinks/);
   rmSync(dir, { recursive: true, force: true });
 });
+
+test("untyped JavaScript message.content reports MessageContent even without GuildMessages", () => {
+  const result = scanProject({
+    projectPath: path.join(repoRoot, "test", "fixtures", "js-content-bot"),
+  });
+  const ruleIds = result.diagnostics.map((d) => d.ruleId);
+  assert.ok(ruleIds.includes("INTENT002"));
+  assert.ok(ruleIds.includes("INTENT003"));
+});

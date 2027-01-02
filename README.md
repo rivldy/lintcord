@@ -72,7 +72,7 @@ lintcord --compare installed.json # diff against installed intents/permissions
 lintcord --help
 ```
 
-`--project` accepts a `tsconfig.json` or `jsconfig.json` path, or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` or `jsconfig.json` at or above the current directory, and follows project references. A plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration.
+`--project` accepts a `tsconfig.json` or `jsconfig.json` path, or a directory containing one. Without it, Lintcord uses the nearest `tsconfig.json` or `jsconfig.json` at or above the current directory, and follows project references. A plain JavaScript bot with no config at all is scanned with a built-in `allowJs` configuration, including `message.content` detection in untyped handlers.
 
 Exit codes, handy for CI:
 

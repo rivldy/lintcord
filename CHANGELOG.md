@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+Reading `message.content` (or other gated fields) in a handler now
+reports the missing MessageContent intent even when the guild message
+intent is also missing, closing the untyped-JavaScript gap from
+issue #27.
+
 Comparison mode: `--compare <file.json>` drops findings already
 satisfied by the installed intents/permissions and reports installed
 extras as info (issue #25).

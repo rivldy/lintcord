@@ -651,10 +651,14 @@ class IntentAnalyzer {
         !p.unknown &&
         !p.mayRemove;
       if (dmOnlyDefinite) continue;
-      if (!guildPossible) continue; // event not delivered; intent rule covers it
       const contentMissingDefinite =
         !p.known.has("MessageContent") && !p.unknown && !p.mayRemove;
-      if (guildDefinite && contentMissingDefinite) definiteWarning = true;
+      // Warn even when the guild intent is also missing (common in
+      // untyped JavaScript bots): adding GuildMessages alone would
+      // still leave message.content empty without MessageContent.
+      if (contentMissingDefinite && (guildDefinite || !guildPossible)) {
+        definiteWarning = true;
+      }
       else unresolved = true;
     }
     if (definiteWarning) {
