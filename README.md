@@ -83,7 +83,7 @@ Exit codes, handy for CI:
 | `1` | Scan completed; at least one error-severity finding. |
 | `2` | Usage, project configuration, or analysis setup error. |
 
-Warnings and info findings do not fail the scan by default.
+Warnings and info findings do not fail the scan by default; `--max-warnings <n>` makes excess warnings exit `1`, and `-q/--quiet` shows errors only.
 
 `--compare installed.json` diffs findings against what you already installed (`{"intents": ["Guilds", ...], "permissions": ["ViewChannel", ...]}` or a permission bitfield integer): satisfied findings disappear, installed extras are reported as info, so a clean scan means your configuration is exact.
 
