@@ -22,12 +22,14 @@ Usage:
   lintcord --version
 
 Options:
-  --project <path>  Path to a tsconfig.json or jsconfig.json file, or a
+  -p, --project <path>
+                    Path to a tsconfig.json or jsconfig.json file, or a
                     directory containing one. Defaults to the nearest
                     tsconfig.json or jsconfig.json at or above the current
                     directory. A plain JavaScript project with no config
                     is scanned with a built-in allowJs configuration.
-  --format <format> Output format: text (default) or json. JSON prints one
+  -f, --format <format>
+                    Output format: text (default) or json. JSON prints one
                     machine-readable document with a summary and the
                     structured diagnostics; exit codes are unchanged.
   --no-color        Disable colored output. Colors are also disabled
@@ -83,7 +85,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
       special ??= "version";
       continue;
     }
-    if (arg === "--project") {
+    if (arg === "--project" || arg === "-p") {
       const value = argv[index + 1];
       if (value === undefined || value.length === 0 || value.startsWith("-")) {
         throw new UsageError("--project requires a path argument.");
@@ -92,15 +94,15 @@ export function parseArgs(argv: readonly string[]): CliAction {
       index += 1;
       continue;
     }
-    if (arg.startsWith("--project=")) {
-      const value = arg.slice("--project=".length);
+    if (arg.startsWith("--project=") || arg.startsWith("-p=")) {
+      const value = arg.slice(arg.indexOf("=") + 1);
       if (value.length === 0) {
         throw new UsageError("--project requires a path argument.");
       }
       setProjectPath(value);
       continue;
     }
-    if (arg === "--format") {
+    if (arg === "--format" || arg === "-f") {
       const value = argv[index + 1];
       if (value === undefined || value.length === 0 || value.startsWith("-")) {
         throw new UsageError("--format requires a value: text or json.");
@@ -109,8 +111,8 @@ export function parseArgs(argv: readonly string[]): CliAction {
       index += 1;
       continue;
     }
-    if (arg.startsWith("--format=")) {
-      const value = arg.slice("--format=".length);
+    if (arg.startsWith("--format=") || arg.startsWith("-f=")) {
+      const value = arg.slice(arg.indexOf("=") + 1);
       if (value.length === 0) {
         throw new UsageError("--format requires a value: text or json.");
       }

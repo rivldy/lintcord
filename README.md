@@ -65,9 +65,9 @@ pnpm exec lintcord     # or: npx lintcord
 ```sh
 lintcord                          # scan the nearest tsconfig/jsconfig project
 lintcord --project ./tsconfig.json
-lintcord --project ./packages/bot
+lintcord --project ./packages/bot   # or -p ./packages/bot
 lintcord --no-color
-lintcord --format json            # machine-readable output for CI
+lintcord --format json            # machine-readable output for CI (or -f json)
 lintcord --help
 ```
 
