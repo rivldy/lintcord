@@ -2,7 +2,7 @@ export class UsageError extends Error {
   override readonly name = "UsageError";
 }
 
-export type OutputFormat = "text" | "json";
+export type OutputFormat = "text" | "json" | "sarif";
 
 export type CliAction =
   | {
@@ -33,7 +33,7 @@ Options:
                     directory. A plain JavaScript project with no config
                     is scanned with a built-in allowJs configuration.
   -f, --format <format>
-                    Output format: text (default) or json. JSON prints one
+                    Output format: text (default), json, or sarif. JSON prints one
                     machine-readable document with a summary and the
                     structured diagnostics; exit codes are unchanged.
   --compare <path>  JSON file with installed intents/permissions; findings
@@ -74,9 +74,9 @@ export function parseArgs(argv: readonly string[]): CliAction {
     if (format !== undefined) {
       throw new UsageError("--format may only be given once.");
     }
-    if (value !== "text" && value !== "json") {
+    if (value !== "text" && value !== "json" && value !== "sarif") {
       throw new UsageError(
-        `--format must be "text" or "json", got "${value}".`,
+        `--format must be "text", "json", or "sarif", got "${value}".`,
       );
     }
     format = value;
@@ -120,7 +120,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
     if (arg === "--format" || arg === "-f") {
       const value = argv[index + 1];
       if (value === undefined || value.length === 0 || value.startsWith("-")) {
-        throw new UsageError("--format requires a value: text or json.");
+        throw new UsageError("--format requires a value: text, json, or sarif.");
       }
       setFormat(value);
       index += 1;
@@ -129,7 +129,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
     if (arg.startsWith("--format=") || arg.startsWith("-f=")) {
       const value = arg.slice(arg.indexOf("=") + 1);
       if (value.length === 0) {
-        throw new UsageError("--format requires a value: text or json.");
+        throw new UsageError("--format requires a value: text, json, or sarif.");
       }
       setFormat(value);
       continue;

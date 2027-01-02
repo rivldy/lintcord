@@ -887,7 +887,7 @@ test("CLI --format json on a clean project exits 0 with no diagnostics", () => {
 test("CLI invalid --format is a usage error", () => {
   const result = runCli(["--format", "yaml"]);
   assert.equal(result.status, 2);
-  assert.match(result.stderr, /--format must be "text" or "json"/);
+  assert.match(result.stderr, /--format must be "text", "json", or "sarif"/);
 });
 
 test("formatter conclusion lists intents and permissions deduplicated", () => {
@@ -999,4 +999,13 @@ test("suppression comments silence matching findings only", () => {
   const ruleIds = result.diagnostics.map((d) => d.ruleId);
   assert.ok(!ruleIds.includes("PERM028"));
   assert.ok(ruleIds.includes("PERM031"));
+});
+
+test("CLI --format sarif emits SARIF 2.1.0 with rules and results", () => {
+  const result = runCli(["-f", "sarif", "-p", path.join(repoRoot, "test", "fixtures", "js-bot")]);
+  const document = JSON.parse(result.stdout);
+  assert.equal(document.version, "2.1.0");
+  assert.equal(document.runs[0].tool.driver.name, "Lintcord");
+  assert.ok(document.runs[0].results.length >= 5);
+  assert.equal(result.status, 1);
 });
