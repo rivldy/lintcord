@@ -830,3 +830,19 @@ test("formatter sanitizes non-finite width, duration, and file count", () => {
     "✓ No findings. · 0 files scanned\n",
   );
 });
+
+test("JavaScript projects scan without a tsconfig", () => {
+  // No config at all: a synthesized allowJs configuration is used.
+  // With a jsconfig.json: it is respected, with allowJs implied.
+  for (const fixture of ["js-bot", "jsconfig-bot"]) {
+    const diagnostics = scanProject({
+      cwd: repoRoot,
+      projectPath: path.join(repoRoot, "test", "fixtures", fixture),
+    }).diagnostics;
+    assert.deepEqual(
+      diagnostics.map((diagnostic) => diagnostic.ruleId),
+      ["INTENT001", "INTENT002", "PERM023", "PERM028", "PERM031"],
+      fixture,
+    );
+  }
+});

@@ -1,4 +1,10 @@
-import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
+import {
+  existsSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+} from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
@@ -202,8 +208,50 @@ function dedupSourceFiles(
 }
 
 const TSCONFIG_NAME = /^tsconfig(\..+)?\.json$/;
+const CONFIG_NAME = /^(?:tsconfig|jsconfig)(\..+)?\.json$/;
+const JS_SOURCE_NAME = /\.(?:js|mjs|cjs|jsx)$/i;
 
-function resolveExplicitConfigPath(cwd: string, projectPath: string): string {
+/**
+ * True when a directory tree holds JavaScript sources (skipping
+ * node_modules and dot-directories), so a plain JavaScript bot with
+ * no tsconfig/jsconfig can still be scanned with a synthesized
+ * allowJs configuration instead of failing setup.
+ */
+function hasJavaScriptSources(rootDir: string): boolean {
+  const stack = [rootDir];
+  let visited = 0;
+  while (stack.length > 0 && visited < 5000) {
+    const directory = stack.pop() as string;
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      visited += 1;
+      if (entry.isDirectory()) {
+        if (entry.name !== "node_modules" && !entry.name.startsWith(".")) {
+          stack.push(path.join(directory, entry.name));
+        }
+      } else if (entry.isFile() && JS_SOURCE_NAME.test(entry.name)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+interface ResolvedConfig {
+  configPath: string;
+  /** True when no config file exists and one is synthesized for JS. */
+  synthesized: boolean;
+}
+
+function resolveExplicitConfigPath(
+  cwd: string,
+  projectPath: string,
+): ResolvedConfig {
   if (projectPath.length === 0) {
     throw new ProjectLoadError(
       "--project requires a path argument: pass the path to your tsconfig.json or its directory.",
@@ -211,14 +259,22 @@ function resolveExplicitConfigPath(cwd: string, projectPath: string): string {
   }
   const resolved = path.resolve(cwd, projectPath);
   if (isDirectory(resolved)) {
-    const configPath = path.join(resolved, "tsconfig.json");
-    if (!existsSync(configPath)) {
-      throw new ProjectLoadError(
-        `No tsconfig.json found in ${resolved}. ` +
-          "Pass --project with the path to your tsconfig.json.",
-      );
+    for (const name of ["tsconfig.json", "jsconfig.json"]) {
+      const configPath = path.join(resolved, name);
+      if (existsSync(configPath)) {
+        return { configPath, synthesized: false };
+      }
     }
-    return configPath;
+    if (hasJavaScriptSources(resolved)) {
+      return {
+        configPath: path.join(resolved, "jsconfig.json"),
+        synthesized: true,
+      };
+    }
+    throw new ProjectLoadError(
+      `No tsconfig.json found in ${resolved}. ` +
+        "Pass --project with the path to your tsconfig.json.",
+    );
   }
   if (!existsSync(resolved)) {
     throw new ProjectLoadError(
@@ -226,30 +282,42 @@ function resolveExplicitConfigPath(cwd: string, projectPath: string): string {
         "Pass --project with the path to your tsconfig.json.",
     );
   }
-  if (!TSCONFIG_NAME.test(path.basename(resolved))) {
+  if (!CONFIG_NAME.test(path.basename(resolved))) {
     throw new ProjectLoadError(
       `--project must point to a tsconfig file (tsconfig.json or tsconfig.<name>.json) or a directory containing one, not ${path.basename(resolved)}.`,
     );
   }
-  return resolved;
+  return { configPath: resolved, synthesized: false };
 }
 
-function discoverConfigPath(cwd: string): string {
+function discoverConfigPath(cwd: string): ResolvedConfig {
   let directory = path.resolve(cwd);
   for (;;) {
-    const candidate = path.join(directory, "tsconfig.json");
-    if (existsSync(candidate)) {
-      return candidate;
+    for (const name of ["tsconfig.json", "jsconfig.json"]) {
+      const candidate = path.join(directory, name);
+      if (existsSync(candidate)) {
+        return { configPath: candidate, synthesized: false };
+      }
     }
     const parent = path.dirname(directory);
     if (parent === directory) {
-      throw new ProjectLoadError(
-        `No tsconfig.json found in ${path.resolve(cwd)} or any parent directory. ` +
-          "Run lintcord from your Discord.js project root, or pass --project <path>.",
-      );
+      break;
     }
     directory = parent;
   }
+  // Plain JavaScript bot with no config at all: synthesize an
+  // allowJs configuration rooted at the start directory.
+  const rootDir = path.resolve(cwd);
+  if (hasJavaScriptSources(rootDir)) {
+    return {
+      configPath: path.join(rootDir, "jsconfig.json"),
+      synthesized: true,
+    };
+  }
+  throw new ProjectLoadError(
+    `No tsconfig.json found in ${rootDir} or any parent directory. ` +
+      "Run lintcord from your Discord.js project root, or pass --project <path>.",
+  );
 }
 
 function formatTsDiagnostic(
@@ -326,6 +394,9 @@ function collectConfig(
   }
 
   const fileNames = [...parsed.fileNames];
+  if (path.basename(absolute).startsWith("jsconfig")) {
+    parsed.options.allowJs = true;
+  }
   const projectReferences = [...(parsed.projectReferences ?? [])];
   let options: ts.CompilerOptions = { ...parsed.options };
   const hasOwnOptions =
@@ -365,15 +436,48 @@ function collectConfig(
   return { fileNames, options, projectReferences };
 }
 
+/**
+ * Synthesized configuration for a JavaScript project with no
+ * tsconfig/jsconfig: analyze the JS sources under the root with
+ * allowJs. Nothing is written to the target project.
+ */
+function collectSynthesizedJsConfig(rootDir: string): CollectedConfig {
+  const parsed = ts.parseJsonConfigFileContent(
+    {
+      compilerOptions: {
+        allowJs: true,
+        checkJs: false,
+        module: "NodeNext",
+        moduleResolution: "NodeNext",
+        target: "ES2022",
+        skipLibCheck: true,
+        strict: false,
+      },
+      include: ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.jsx"],
+      exclude: ["node_modules"],
+    },
+    ts.sys,
+    rootDir,
+  );
+  return {
+    fileNames: parsed.fileNames,
+    options: parsed.options,
+    projectReferences: [],
+  };
+}
+
 export function loadProject(options: LoadProjectOptions = {}): LoadedProject {
   const cwd = options.cwd ?? process.cwd();
-  const configPath =
+  const resolved =
     options.projectPath !== undefined
       ? resolveExplicitConfigPath(cwd, options.projectPath)
       : discoverConfigPath(cwd);
+  const configPath = resolved.configPath;
   const rootDir = path.dirname(configPath);
 
-  const collected = collectConfig(configPath, rootDir, new Set());
+  const collected = resolved.synthesized
+    ? collectSynthesizedJsConfig(rootDir)
+    : collectConfig(configPath, rootDir, new Set());
   const rootNames = [...new Set(collected.fileNames)];
   if (rootNames.length === 0) {
     throw new ProjectLoadError(
