@@ -846,3 +846,46 @@ test("JavaScript projects scan without a tsconfig", () => {
     );
   }
 });
+
+test("parseArgs accepts --format and rejects invalid or duplicated values", () => {
+  assert.deepEqual(parseArgs(["--format", "json"]), {
+    kind: "scan",
+    format: "json",
+  });
+  assert.deepEqual(parseArgs(["--format=text"]), {
+    kind: "scan",
+    format: "text",
+  });
+  assert.throws(() => parseArgs(["--format", "yaml"]), UsageError);
+  assert.throws(() => parseArgs(["--format"]), UsageError);
+  assert.throws(() => parseArgs(["--format="]), UsageError);
+  assert.throws(
+    () => parseArgs(["--format", "json", "--format", "text"]),
+    UsageError,
+  );
+});
+
+test("CLI --format json prints one JSON document with summary and diagnostics", () => {
+  const result = runCli(["--format", "json", "--project", path.join(repoRoot, "test", "fixtures", "js-bot")]);
+  const document = JSON.parse(result.stdout);
+  assert.equal(document.schemaVersion, 1);
+  assert.equal(document.summary.findings, document.diagnostics.length);
+  assert.ok(document.summary.errors >= 1);
+  assert.ok(document.summary.filesScanned >= 1);
+  assert.equal(result.status, 1);
+  assert.ok(!result.stdout.includes("\u001b["));
+});
+
+test("CLI --format json on a clean project exits 0 with no diagnostics", () => {
+  const result = runCli(["--format=json", "--project", basicBot]);
+  const document = JSON.parse(result.stdout);
+  assert.deepEqual(document.diagnostics, []);
+  assert.equal(document.summary.findings, 0);
+  assert.equal(result.status, 0);
+});
+
+test("CLI invalid --format is a usage error", () => {
+  const result = runCli(["--format", "yaml"]);
+  assert.equal(result.status, 2);
+  assert.match(result.stderr, /--format must be "text" or "json"/);
+});

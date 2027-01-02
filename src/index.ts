@@ -11,6 +11,10 @@ export {
 } from "./diagnostics/types.js";
 export { formatDiagnostics, type FormatOptions } from "./formatters/text.js";
 export {
+  formatDiagnosticsJson,
+  type JsonFormatOptions,
+} from "./formatters/json.js";
+export {
   loadProject,
   ProjectLoadError,
   toRelativePosixPath,
