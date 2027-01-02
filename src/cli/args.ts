@@ -2,22 +2,34 @@ export class UsageError extends Error {
   override readonly name = "UsageError";
 }
 
+export type OutputFormat = "text" | "json";
+
 export type CliAction =
-  | { kind: "scan"; projectPath?: string; color?: boolean }
+  | {
+      kind: "scan";
+      projectPath?: string;
+      color?: boolean;
+      format?: OutputFormat;
+    }
   | { kind: "help" }
   | { kind: "version" };
 
 export const HELP_TEXT = `lintcord — static analysis for Discord.js projects
 
 Usage:
-  lintcord [--project <path>] [--no-color]
+  lintcord [--project <path>] [--format <text|json>] [--no-color]
   lintcord --help
   lintcord --version
 
 Options:
-  --project <path>  Path to a tsconfig.json file, or a directory containing
-                    one. Defaults to the nearest tsconfig.json at or above
-                    the current directory.
+  --project <path>  Path to a tsconfig.json or jsconfig.json file, or a
+                    directory containing one. Defaults to the nearest
+                    tsconfig.json or jsconfig.json at or above the current
+                    directory. A plain JavaScript project with no config
+                    is scanned with a built-in allowJs configuration.
+  --format <format> Output format: text (default) or json. JSON prints one
+                    machine-readable document with a summary and the
+                    structured diagnostics; exit codes are unchanged.
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.
@@ -36,9 +48,22 @@ Exit codes:
 export function parseArgs(argv: readonly string[]): CliAction {
   let projectPath: string | undefined;
   let color: boolean | undefined;
+  let format: OutputFormat | undefined;
   // The first --help/--version wins, but only after every argument has
   // been validated: `--help --bogus` is a usage error, not help.
   let special: "help" | "version" | undefined;
+
+  const setFormat = (value: string): void => {
+    if (format !== undefined) {
+      throw new UsageError("--format may only be given once.");
+    }
+    if (value !== "text" && value !== "json") {
+      throw new UsageError(
+        `--format must be "text" or "json", got "${value}".`,
+      );
+    }
+    format = value;
+  };
 
   const setProjectPath = (value: string): void => {
     if (projectPath !== undefined) {
@@ -75,6 +100,23 @@ export function parseArgs(argv: readonly string[]): CliAction {
       setProjectPath(value);
       continue;
     }
+    if (arg === "--format") {
+      const value = argv[index + 1];
+      if (value === undefined || value.length === 0 || value.startsWith("-")) {
+        throw new UsageError("--format requires a value: text or json.");
+      }
+      setFormat(value);
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith("--format=")) {
+      const value = arg.slice("--format=".length);
+      if (value.length === 0) {
+        throw new UsageError("--format requires a value: text or json.");
+      }
+      setFormat(value);
+      continue;
+    }
     if (arg === "--no-color") {
       color = false;
       continue;
@@ -89,5 +131,6 @@ export function parseArgs(argv: readonly string[]): CliAction {
     kind: "scan",
     ...(projectPath !== undefined ? { projectPath } : {}),
     ...(color !== undefined ? { color } : {}),
+    ...(format !== undefined ? { format } : {}),
   };
 }

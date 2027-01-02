@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+`--format json` prints one machine-readable JSON document
+(`schemaVersion`, summary counts, structured diagnostics) for CI and
+editor integrations; text stays the default, exit codes are unchanged,
+and `formatDiagnosticsJson` is exported from the package root
+(issue #19).
+
+CLI help now mentions `jsconfig.json` and scanning a plain JavaScript
+project with no config, matching the README and actual behavior. The
+README documents the programmatic API (`scanProject`,
+`formatDiagnostics`, `exitCodeForDiagnostics`) for running the scan
+from a build script (issue #17).
+
 ## 0.4.6 — 2026-12-31
 
 Crash and performance fix. Resolving a parameter's call sites no

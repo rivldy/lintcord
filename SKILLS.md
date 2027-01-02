@@ -48,7 +48,10 @@ pnpm run build
 node dist/cli/main.js --project ./path/to/bot
 ```
 
-Use `--no-color` when capturing output for a log or report. Exit codes:
+Use `--no-color` when capturing output for a log or report. Use
+`--format json` when a tool will consume the result: it prints one JSON
+document (`schemaVersion`, `summary` counts, structured `diagnostics`
+in deterministic order) with no color or progress output. Exit codes:
 
 | Code | Meaning |
 | ---- | ------- |

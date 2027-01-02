@@ -3,6 +3,7 @@ import { readFileSync, realpathSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { scanProject } from "../analysis/scan.js";
 import { exitCodeForDiagnostics } from "../diagnostics/types.js";
+import { formatDiagnosticsJson } from "../formatters/json.js";
 import { formatDiagnostics } from "../formatters/text.js";
 import { ProjectLoadError } from "../project/loadProject.js";
 import { HELP_TEXT, parseArgs, UsageError } from "./args.js";
@@ -40,7 +41,8 @@ export function main(
         return 0;
       case "scan": {
         const startedAt = performance.now();
-        const stopSpinner = startSpinner();
+        const stopSpinner =
+          action.format === "json" ? () => {} : startSpinner();
         let result;
         try {
           result = scanProject({
@@ -56,6 +58,14 @@ export function main(
           action.color ??
           (process.stdout.isTTY === true &&
             process.env.NO_COLOR === undefined);
+        if (action.format === "json") {
+          process.stdout.write(
+            formatDiagnosticsJson(result.diagnostics, {
+              sourceFileCount: result.sourceFileCount,
+            }),
+          );
+          return exitCodeForDiagnostics(result.diagnostics);
+        }
         process.stdout.write(
           formatDiagnostics(result.diagnostics, {
             color: useColor,
