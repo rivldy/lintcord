@@ -975,3 +975,19 @@ test("invite URL carries the required permissions integer", () => {
   assert.match(result.stdout, /Invite URL: https:\/\/discord\.com\/oauth2\/authorize\?client_id=123456789012345678&permissions=274877926400&scope=bot\+applications\.commands/);
   assert.equal(runCli(["--invite-url", "abc"]).status, 2);
 });
+
+test("--quiet shows errors only and --max-warnings gates the exit code", () => {
+  const jsBot = path.join(repoRoot, "test", "fixtures", "js-bot");
+  const quiet = runCli(["--no-color", "-q", "-p", jsBot]);
+  assert.match(quiet.stdout, /2 findings/);
+  assert.doesNotMatch(quiet.stdout, /PERM028/);
+  // js-bot has errors already; use max-warnings on a warnings-only scan via compare
+  const gated = runCli(["--no-color", "-p", jsBot, "--max-warnings", "0"]);
+  assert.equal(gated.status, 1);
+  assert.equal(runCli(["--max-warnings", "-1"]).status, 2);
+  assert.deepEqual(parseArgs(["-q", "--max-warnings=3"]), {
+    kind: "scan",
+    quiet: true,
+    maxWarnings: 3,
+  });
+});

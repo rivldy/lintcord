@@ -12,6 +12,8 @@ export type CliAction =
       format?: OutputFormat;
       comparePath?: string;
       inviteClientId?: string;
+      maxWarnings?: number;
+      quiet?: boolean;
     }
   | { kind: "help" }
   | { kind: "version" };
@@ -38,6 +40,9 @@ Options:
                     already satisfied are dropped, extras reported as info.
   --invite-url <id> Also print an invite URL for this client ID with the
                     required permissions integer filled in.
+  --max-warnings <n>
+                    Exit 1 when warnings exceed n (default: unlimited).
+  -q, --quiet       Show errors only.
   --no-color        Disable colored output. Colors are also disabled
                     automatically when output is not a terminal or the
                     NO_COLOR environment variable is set.
@@ -59,6 +64,8 @@ export function parseArgs(argv: readonly string[]): CliAction {
   let format: OutputFormat | undefined;
   let comparePath: string | undefined;
   let inviteClientId: string | undefined;
+  let maxWarnings: number | undefined;
+  let quiet: boolean | undefined;
   // The first --help/--version wins, but only after every argument has
   // been validated: `--help --bogus` is a usage error, not help.
   let special: "help" | "version" | undefined;
@@ -151,6 +158,22 @@ export function parseArgs(argv: readonly string[]): CliAction {
       if (arg === "--invite-url") index += 1;
       continue;
     }
+    if (arg === "--max-warnings" || arg.startsWith("--max-warnings=")) {
+      const value = arg === "--max-warnings" ? argv[index + 1] : arg.slice("--max-warnings=".length);
+      if (value === undefined || !/^\d+$/.test(value)) {
+        throw new UsageError("--max-warnings requires a non-negative integer.");
+      }
+      if (maxWarnings !== undefined) {
+        throw new UsageError("--max-warnings may only be given once.");
+      }
+      maxWarnings = Number(value);
+      if (arg === "--max-warnings") index += 1;
+      continue;
+    }
+    if (arg === "--quiet" || arg === "-q") {
+      quiet = true;
+      continue;
+    }
     if (arg === "--no-color") {
       color = false;
       continue;
@@ -168,5 +191,7 @@ export function parseArgs(argv: readonly string[]): CliAction {
     ...(format !== undefined ? { format } : {}),
     ...(comparePath !== undefined ? { comparePath } : {}),
     ...(inviteClientId !== undefined ? { inviteClientId } : {}),
+    ...(maxWarnings !== undefined ? { maxWarnings } : {}),
+    ...(quiet !== undefined ? { quiet } : {}),
   };
 }

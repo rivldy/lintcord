@@ -65,6 +65,20 @@ export function main(
             ),
           };
         }
+        const warningCount = result.diagnostics.filter(
+          (d) => d.severity === "warning",
+        ).length;
+        const exitCode =
+          exitCodeForDiagnostics(result.diagnostics) === 1 ||
+          (action.maxWarnings !== undefined && warningCount > action.maxWarnings)
+            ? 1
+            : 0;
+        if (action.quiet === true) {
+          result = {
+            ...result,
+            diagnostics: result.diagnostics.filter((d) => d.severity === "error"),
+          };
+        }
         const useColor =
           action.color ??
           (process.stdout.isTTY === true &&
@@ -75,7 +89,7 @@ export function main(
               sourceFileCount: result.sourceFileCount,
             }),
           );
-          return exitCodeForDiagnostics(result.diagnostics);
+          return exitCode;
         }
         const inviteLine =
           action.inviteClientId !== undefined
@@ -91,7 +105,7 @@ export function main(
             durationMs: performance.now() - startedAt,
           }) + inviteLine,
         );
-        return exitCodeForDiagnostics(result.diagnostics);
+        return exitCode;
       }
     }
   } catch (error) {

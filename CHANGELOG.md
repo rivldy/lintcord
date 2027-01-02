@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+`--max-warnings <n>` exits 1 when warnings exceed n; `-q/--quiet`
+shows errors only (issue #31).
+
 `--invite-url <clientId>` prints a Discord invite URL with the
 required permissions integer filled in (issue #29).
 
