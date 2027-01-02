@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+Text output now ends with a Conclusion panel listing the missing
+intents and required permissions deduplicated (any-of alternatives
+kept as alternatives, privileged intents flagged), and the
+Evidence/Fix/Note/Confidence labels carry distinct colors on a TTY
+(issue #21).
+
 `--format json` prints one machine-readable JSON document
 (`schemaVersion`, summary counts, structured diagnostics) for CI and
 editor integrations; text stays the default, exit codes are unchanged,

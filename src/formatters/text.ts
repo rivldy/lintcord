@@ -30,12 +30,26 @@ const SEVERITY_COLOR: Record<DiagnosticSeverity, string> = {
 const BOLD = "\u001b[1m";
 const DIM = "\u001b[2m";
 const GREEN = "\u001b[32m";
+const CYAN = "\u001b[36m";
+const YELLOW = "\u001b[33m";
+const MAGENTA = "\u001b[35m";
+
+// Distinct label colors so panels scan quickly: evidence is neutral
+// context, fix is the action, note is the caveat, confidence is meta.
+const LABEL_COLOR: Record<string, string> = {
+  "Evidence:": CYAN,
+  "Fix:": GREEN,
+  "Note:": YELLOW,
+  "Confidence:": MAGENTA,
+  "Intents:": CYAN,
+  "Permissions:": GREEN,
+};
 const RESET = "\u001b[0m";
 const ANSI_PATTERN = /\u001b\[[0-9;]*m/g;
 // C0/C1 control characters (including ESC) other than tab/newline.
 const CONTROL_PATTERN = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/g;
 
-const LABEL_WIDTH = 11; // "Confidence:" is the longest label.
+const LABEL_WIDTH = 12; // "Permissions:" is the longest label.
 
 type Paint = (code: string, text: string) => string;
 
@@ -256,8 +270,11 @@ export function formatDiagnostics(
 
   const groups = groupDiagnostics(sortDiagnostics(diagnostics));
   const panels = groups.map((group) => formatPanel(group, width, paint));
+  const conclusion = formatConclusion(diagnostics, width, paint);
 
-  return `${summary}\n\n${panels.join("\n\n")}\n`;
+  return conclusion === undefined
+    ? `${summary}\n\n${panels.join("\n\n")}\n`
+    : `${summary}\n\n${panels.join("\n\n")}\n\n${conclusion}\n`;
 }
 
 function formatDuration(durationMs: number): string {
@@ -396,7 +413,129 @@ function wrapField(
   const textWidth = width - LABEL_WIDTH - 1;
   return wrapText(value, textWidth).map((line, index) =>
     index === 0
-      ? `${paint(DIM, label.padEnd(LABEL_WIDTH))} ${line}`
+      ? `${paint(LABEL_COLOR[label] ?? DIM, label.padEnd(LABEL_WIDTH))} ${line}`
       : `${indent}${line}`,
   );
+}
+
+const PRIVILEGED_INTENTS = new Set([
+  "GuildMembers",
+  "GuildPresences",
+  "MessageContent",
+]);
+
+/**
+ * Closing summary so users do not have to read every panel to learn
+ * what to configure: missing intents to add and required permissions,
+ * deduplicated, with any-of alternatives kept as alternatives rather
+ * than flattened into definite requirements. Derived only from the
+ * findings themselves; unknown/dynamic findings contribute nothing.
+ */
+function formatConclusion(
+  diagnostics: readonly Diagnostic[],
+  width: number,
+  paint: Paint,
+): string | undefined {
+  const intents = new Set<string>();
+  const intentAlternatives = new Set<string>();
+  const permissions = new Set<string>();
+  const permissionAlternatives = new Set<string>();
+  for (const diagnostic of diagnostics) {
+    const intent = /^Missing Gateway intent: (?:one of )?(.+)$/.exec(
+      diagnostic.message,
+    );
+    if (intent !== null) {
+      const names = (intent[1] as string).split(", ");
+      if (names.length === 1) {
+        intents.add(names[0] as string);
+      } else {
+        intentAlternatives.add(names.join(" or "));
+      }
+      continue;
+    }
+    const permission = /^Required bot permission: (?:one of )?(.+)$/.exec(
+      diagnostic.message,
+    );
+    if (permission !== null) {
+      const names = (permission[1] as string).split(", ");
+      if (names.length === 1) {
+        permissions.add(names[0] as string);
+      } else {
+        permissionAlternatives.add(names.join(" or "));
+      }
+    }
+  }
+  // A definite requirement wins over the same name inside an any-of.
+  for (const name of intents) {
+    for (const alternative of [...intentAlternatives]) {
+      if (alternative.split(" or ").includes(name)) {
+        intentAlternatives.delete(alternative);
+      }
+    }
+  }
+  for (const name of permissions) {
+    for (const alternative of [...permissionAlternatives]) {
+      if (alternative.split(" or ").includes(name)) {
+        permissionAlternatives.delete(alternative);
+      }
+    }
+  }
+  if (
+    intents.size === 0 &&
+    intentAlternatives.size === 0 &&
+    permissions.size === 0 &&
+    permissionAlternatives.size === 0
+  ) {
+    return undefined;
+  }
+
+  const innerWidth = width - 4;
+  const border = (text: string) => paint(CYAN, text);
+  const lines: string[] = [];
+  const titleText = "─ Conclusion ";
+  const topFill = Math.max(0, width - 3 - displayWidth(titleText));
+  lines.push(
+    `${border("╭")}${border("─")}${paint(`${BOLD}${CYAN}`, titleText)}${border("─".repeat(topFill))}${border("╮")}`,
+  );
+
+  const section = (label: string, values: string[], color: string) => {
+    if (values.length === 0) {
+      return;
+    }
+    for (const line of wrapField(label, values.join(", "), innerWidth, paint)) {
+      lines.push(panelLine(line, innerWidth, border));
+    }
+    void color;
+  };
+  const sorted = (values: Set<string>) => [...values].sort();
+  section(
+    "Intents:",
+    [
+      ...sorted(intents).map((name) =>
+        PRIVILEGED_INTENTS.has(name) ? `${name} (privileged)` : name,
+      ),
+      ...sorted(intentAlternatives).map((alt) => `one of ${alt}`),
+    ],
+    CYAN,
+  );
+  section(
+    "Permissions:",
+    [
+      ...sorted(permissions),
+      ...sorted(permissionAlternatives).map((alt) => `one of ${alt}`),
+    ],
+    GREEN,
+  );
+  if ([...intents].some((name) => PRIVILEGED_INTENTS.has(name))) {
+    for (const line of wrapField(
+      "Note:",
+      "Privileged intents must also be enabled in the Discord Developer Portal. Permissions are code-level requirements; live roles and channel overwrites are not verified.",
+      innerWidth,
+      paint,
+    )) {
+      lines.push(panelLine(line, innerWidth, border));
+    }
+  }
+  lines.push(`${border("╰")}${border("─".repeat(width - 2))}${border("╯")}`);
+  return lines.join("\n");
 }

@@ -246,7 +246,7 @@ test("formatter groups identical findings and wraps prose", () => {
   for (const line of output.split("\n")) {
     assert.ok(line.length <= 72, `line too long: ${line}`);
   }
-  assert.match(output, /│ Evidence: {3}TextChannel\.send/);
+  assert.match(output, /│ Evidence: {4}TextChannel\.send/);
   assert.match(output, /╭── ⚠ \[PERM023\]/);
   assert.match(output, /╰─+╯/);
   // No ANSI colors unless requested.
@@ -888,4 +888,45 @@ test("CLI invalid --format is a usage error", () => {
   const result = runCli(["--format", "yaml"]);
   assert.equal(result.status, 2);
   assert.match(result.stderr, /--format must be "text" or "json"/);
+});
+
+test("formatter conclusion lists intents and permissions deduplicated", () => {
+  const base = {
+    category: "intent",
+    severity: "error",
+    confidence: "high",
+    location: { path: "src/index.ts", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 },
+  };
+  const output = formatDiagnostics([
+    { ...base, ruleId: "INTENT001", message: "Missing Gateway intent: GuildMembers" },
+    { ...base, ruleId: "INTENT001", message: "Missing Gateway intent: GuildMembers" },
+    { ...base, ruleId: "INTENT002", message: "Missing Gateway intent: one of GuildMessages, DirectMessages" },
+    { ...base, ruleId: "PERM028", category: "permission", severity: "warning", message: "Required bot permission: EmbedLinks" },
+    { ...base, ruleId: "PERM023", category: "permission", severity: "warning", message: "Required bot permission: one of SendMessages, SendMessagesInThreads" },
+  ]);
+  assert.match(output, /Conclusion/);
+  assert.match(output, /Intents:\s+GuildMembers \(privileged\), one of GuildMessages or DirectMessages/);
+  assert.match(output, /Permissions:\s+EmbedLinks, one of SendMessages or SendMessagesInThreads/);
+  assert.match(output, /Developer/);
+});
+
+test("formatter labels carry distinct colors only when color is on", () => {
+  const diagnostic = {
+    ruleId: "PERM028",
+    category: "permission",
+    severity: "warning",
+    confidence: "medium",
+    message: "Required bot permission: EmbedLinks",
+    location: { path: "src/index.ts", startLine: 1, startColumn: 1, endLine: 1, endColumn: 2 },
+    evidence: "because",
+    remediation: "grant it",
+    limitation: "not verified live",
+  };
+  const colored = formatDiagnostics([diagnostic], { color: true });
+  assert.ok(colored.includes("\u001b[36mEvidence:"));
+  assert.ok(colored.includes("\u001b[32mFix:"));
+  assert.ok(colored.includes("\u001b[33mNote:"));
+  assert.ok(colored.includes("\u001b[35mConfidence:"));
+  const plain = formatDiagnostics([diagnostic]);
+  assert.ok(!plain.includes("\u001b["));
 });
